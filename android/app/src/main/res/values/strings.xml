@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">TeleStore</string>
+    <string name="sync_channel_name">TeleStore Cloud Sync</string>
+    <string name="sync_channel_desc">Shows low-battery background upload progress to Telegram Cloud</string>
+</resources>

@@ -1,0 +1,8 @@
+<resources>
+    <color name="ts_bg_dark">#0E1621</color>
+    <color name="ts_panel_dark">#17212B</color>
+    <color name="ts_blue">#2AABEE</color>
+    <color name="ts_green">#4FDC7C</color>
+    <color name="ts_text_dark">#E9F2FA</color>
+    <color name="ts_muted_dark">#8BA3B8</color>
+</resources>

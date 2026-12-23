@@ -1,0 +1,14 @@
+node_modules/
+dist/
+vendor/
+/data/
+*.log
+*.tmp
+*.bak
+.env
+_ref_Tele2Drive/
+_ref_ui/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

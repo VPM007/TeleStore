@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TeleStore</title>
+  <link rel="icon" type="image/png" href="icon.png" />
+  <link rel="shortcut icon" href="icon.ico" />
+  <link rel="stylesheet" href="styles.css?v=8" />
+</head>
+<body>
+  <header class="topo">
+    <div class="marca">
+      <img src="icon.png" alt="TeleStore" />
+      <div><b>TeleStore</b><small>Telegram as a drive</small></div>
+    </div>
+    <nav id="topNav">
+      <button class="nav ativo" data-tela="unidade">Drive</button>
+      <button class="nav" data-tela="arquivos">Files</button>
+      <button class="nav" data-tela="sync">Sync</button>
+      <button class="nav" data-tela="opcoes">Options</button>
+      <button class="nav" data-tela="registro">Log</button>
+    </nav>
+    <input id="globalSearch" placeholder="Search all files across folders…" style="max-width:240px;margin-left:auto;padding:6px 10px;font-size:12.5px" />
+    <button class="sec sm" id="btTheme" title="Toggle Dark / Light theme">Light</button>
+    <button class="perigo sm" id="btTopLogout" title="Sign out">Sign out</button>
+    <div class="usuario" id="usuario" style="margin-left:0">Connecting...</div>
+  </header>
+
+  <main>
+    <!-- Login Screen (exact Tele2Drive layout) -->
+    <section id="telaLogin" class="tela oculto">
+      <h1>Sign in to <span class="neon">Telegram</span></h1>
+      <p class="sub">After signing in once, TeleStore reconnects automatically in the background and keeps your session encrypted with Windows DPAPI.</p>
+
+      <div class="cartao oculto" id="passoChave">
+        <h2>Telegram app key</h2>
+        <p class="dica">Enter your <b>api_id</b> and <b>api_hash</b> from <b>my.telegram.org</b> → API development tools. Stored encrypted on this computer only.</p>
+        <div class="linha">
+          <label>api_id<input id="apiIdLogin" inputmode="numeric" placeholder="1234567" autocomplete="off" /></label>
+          <label>api_hash<input id="apiHashLogin" type="password" placeholder="32 hex characters" autocomplete="off" /></label>
+        </div>
+        <div class="acoes"><button class="prim" id="btSalvarChaveLogin">Save and continue</button></div>
+      </div>
+
+      <div class="cartao oculto" id="passoReconectando">
+        <h2>Signing in to your account...</h2>
+        <p class="dica">Using your saved encrypted login. No need to scan QR again.</p>
+        <div class="barra"><i class="anda"></i></div>
+      </div>
+
+      <div class="abas" id="abasLogin">
+        <button class="aba ativo" data-aba="qr">QR Code</button>
+        <button class="aba" data-aba="tel">Phone</button>
+      </div>
+
+      <div class="cartao qrcartao" id="passoQr">
+        <div class="qrbox">
+          <img id="qrImg" alt="Login QR Code" />
+          <div id="qrCarregando" class="qrcarr">Click "Generate QR" below</div>
+        </div>
+        <div>
+          <ol class="passos">
+            <li>Open <b>Telegram</b> on your phone.</li>
+            <li>Go to <b>Settings → Devices → Link Desktop Device</b>.</li>
+            <li>Point your camera at this QR Code.</li>
+          </ol>
+          <div class="acoes"><button class="prim" id="btGerarQr">Generate QR</button></div>
+        </div>
+      </div>
+
+      <div class="cartao oculto" id="passoTel">
+        <h2>Your number</h2>
+        <label>Telegram phone number (with country code)<input id="tel" placeholder="+91 9876543210" inputmode="tel" autocomplete="off" /></label>
+        <div class="acoes"><button class="prim" id="btCodigo">Send code</button></div>
+      </div>
+
+      <div class="cartao oculto" id="passoCod">
+        <h2>Verification code</h2>
+        <label>Code<input id="cod" inputmode="numeric" maxlength="8" placeholder="12345" /></label>
+        <div class="acoes"><button class="prim" id="btEntrar">Sign in</button><button class="sec" id="btVoltarTel">Back</button></div>
+      </div>
+
+      <div class="cartao oculto" id="passoSenha">
+        <h2>Two-step verification</h2>
+        <p class="dica">Your account has a two-step password. Enter it to finish.</p>
+        <label>Telegram cloud password<input id="senha" type="password" autocomplete="off" /></label>
+        <div class="acoes"><button class="prim" id="btSenha">Confirm</button></div>
+      </div>
+
+      <p class="erro-inline oculto" id="erroLogin"></p>
+    </section>
+
+    <!-- Drive Dashboard (exact Tele2Drive layout) -->
+    <section id="telaUnidade" class="tela">
+      <div class="disco" id="disco">
+        <div class="disco-icone"><img src="icon.png" alt="TeleStore" /></div>
+        <div class="disco-info">
+          <h1 id="discoTitulo">TeleStore</h1>
+          <p id="discoSub" class="sub">Unmounted</p>
+          <div class="barra"><i style="width:12%"></i></div>
+          <small id="discoUso">∞ free · Auto-splits files over 2 GB</small>
+        </div>
+        <div class="disco-acoes">
+          <label class="letra">Letter
+            <select id="letra">
+              <option value="T">T:</option>
+              <option value="S">S:</option>
+              <option value="U">U:</option>
+              <option value="V">V:</option>
+              <option value="W">W:</option>
+              <option value="X">X:</option>
+              <option value="Y">Y:</option>
+              <option value="Z">Z:</option>
+            </select>
+          </label>
+          <button class="prim" id="btMontar">Mount drive</button>
+          <button class="sec oculto" id="btAbrir">Open in Explorer</button>
+          <button class="sec oculto" id="btDesmontar">Unmount</button>
+        </div>
+      </div>
+
+      <div class="grade">
+        <div class="numero"><b id="nArq">0</b><span>files</span></div>
+        <div class="numero"><b id="nPastas">0</b><span>folders</span></div>
+        <div class="numero"><b id="nUso">0 B</b><span>on Telegram</span></div>
+        <div class="numero"><b id="nRam">-- MB</b><span>RAM usage</span></div>
+      </div>
+
+      <div class="cartao">
+        <h2>Transfers</h2>
+        <div id="atividade" class="atividade"><p class="vazio">No transfers right now.</p></div>
+      </div>
+
+      <div class="cartao">
+        <div class="linha" style="justify-content:space-between">
+          <h2 style="margin:0">Local Read Cache</h2>
+          <div class="acoes">
+            <span class="dica" id="driveCacheText">0 B</span>
+            <button class="sec sm" id="btDriveClearCache">Clear cache now</button>
+          </div>
+        </div>
+        <p class="dica">Clears only temporary cached previews on your PC. Nothing on Telegram Cloud is ever deleted. Set limit to <b>0 MB</b> in Options for pure online streaming (zero disk cache).</p>
+      </div>
+
+      <div class="aviso oculto" id="avisoWinfsp">
+        The <b>WinFsp</b> component is missing: install WinFsp from <b>winfsp.dev</b> to mount TeleStore as a Windows drive letter.
+      </div>
+    </section>
+
+    <!-- Lightweight Files Browser -->
+    <section id="telaArquivos" class="tela oculto">
+      <div class="linha" style="justify-content:space-between">
+        <h1>Files</h1>
+        <div class="acoes">
+          <button class="prim sm" id="btUpload">Upload files</button>
+          <input type="file" id="fileInput" multiple hidden />
+          <button class="sec sm" id="btNovaPasta">New folder</button>
+          <button class="sec sm" id="btSyncNow">Sync now</button>
+          <button class="perigo sm oculto" id="btEmptyTrash">Empty Recycle Bin</button>
+        </div>
+      </div>
+      <div class="subtabs" id="fileSubtabs">
+        <button class="subtab ativo" data-view="drive">My Drive</button>
+        <button class="subtab" data-view="recent">Recent</button>
+        <button class="subtab" data-view="starred">Starred</button>
+        <button class="subtab" data-view="trash">Recycle Bin <span id="trashBadge"></span></button>
+      </div>
+      <div class="cartao">
+        <div class="linha">
+          <div class="crumbs" id="breadcrumbs"></div>
+          <input id="searchInput" placeholder="Search files..." style="max-width:260px;margin-left:auto" />
+        </div>
+        <div class="file-list" id="fileList"><p class="vazio">Loading...</p></div>
+      </div>
+    </section>
+
+    <!-- Sync Existing Telegram Chats Tab -->
+    <section id="telaSync" class="tela oculto">
+      <h1>Sync Existing Chats</h1>
+      <p class="sub">Import photos, videos, music, and documents from your existing Telegram chats into <b>/Telegram/&lt;Chat Name&gt;/</b> without re-uploading anything.</p>
+      <div class="cartao">
+        <div class="acoes" style="justify-content:space-between">
+          <button class="sec sm" id="btLoadChats">Load Telegram Chats</button>
+          <button class="prim sm" id="btSyncChats">Sync Selected Chats</button>
+        </div>
+        <div class="file-list" id="chatList" style="max-height:360px;overflow:auto"><p class="vazio">Click "Load Telegram Chats" to list Saved Messages, channels, and groups.</p></div>
+      </div>
+    </section>
+
+    <!-- Options Tab (exact Tele2Drive layout) -->
+    <section id="telaOpcoes" class="tela oculto">
+      <h1>Options</h1>
+      <div class="cartao">
+        <h2>Startup &amp; Performance</h2>
+        <label class="chave"><input type="checkbox" id="optAutoStart" /> Start silently in background with Windows</label>
+        <label class="chave"><input type="checkbox" id="optPremium" /> Telegram Premium account (allows 4 GB/part instead of 2 GB)</label>
+        <div class="linha">
+          <label>Max split part size (MB)<input id="optPartSize" type="number" min="10" max="3900" value="1900" /></label>
+          <label>Read cache limit
+            <select id="optCachePreset">
+              <option value="0">0 MB (Stream online only — no disk cache)</option>
+              <option value="512">512 MB</option>
+              <option value="1024">1 GB</option>
+              <option value="3072">3 GB</option>
+              <option value="5120">5 GB</option>
+              <option value="custom">Custom MB…</option>
+            </select>
+          </label>
+          <label>Custom limit (MB)<input id="optCacheLimit" type="number" min="0" max="20480" value="1024" /></label>
+        </div>
+        <p class="dica" id="infoCache">Cache: 0 B</p>
+        <div class="acoes">
+          <button class="prim" id="btSalvarOpc">Save</button>
+          <button class="sec" id="btLimparCache">Clear read cache</button>
+        </div>
+      </div>
+
+      <div class="cartao">
+        <h2>File encryption (optional)</h2>
+        <p class="dica"><b>Off by default</b> — your files stay directly viewable inside Telegram. Turn it on only if you want zero-knowledge <b>AES-256-GCM</b> encryption with per-chunk tamper detection.</p>
+        <p class="dica" id="cifraStatus"></p>
+        <div class="linha">
+          <label>Encryption passphrase (min 8 chars)<input type="password" id="cifraSenha" autocomplete="off" placeholder="Enter passphrase" /></label>
+        </div>
+        <label class="chave"><input type="checkbox" id="optCifrar" /> Encrypt new uploaded files automatically</label>
+        <div class="acoes">
+          <button class="prim" id="btCifraAction">Enable / Unlock</button>
+          <button class="sec oculto" id="btCifraLock">Lock vault</button>
+        </div>
+        <p class="erro-inline oculto" id="erroCifra"></p>
+      </div>
+
+      <div class="cartao">
+        <h2>Account and data</h2>
+        <p class="dica">Private channel: <b id="nomeCanal">TeleStore Cloud</b>. Login session is encrypted with Windows DPAPI in <b>%APPDATA%\TeleStore\data</b>.</p>
+        <div class="acoes">
+          <button class="sec" id="btSyncOpc">Sync index from Telegram</button>
+          <button class="perigo" id="btSair">Sign out</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Log Tab -->
+    <section id="telaRegistro" class="tela oculto">
+      <h1>Log</h1>
+      <pre id="logBox" class="log"></pre>
+    </section>
+
+    <div id="previewModal" class="modal-bg oculto">
+      <div class="modal-card">
+        <div class="modal-head">
+          <b id="previewTitle">Preview</b>
+          <div class="acoes">
+            <button class="sec sm oculto" id="btCastVideo" title="Share / Cast to TV browser on same Wi-Fi">Share / Cast to TV</button>
+            <a class="prim sm" id="previewDownload" href="#">Download</a>
+            <button class="sec sm" id="btClosePreview">Close</button>
+          </div>
+        </div>
+        <div class="modal-body" id="previewBody"></div>
+      </div>
+    </div>
+
+    <div id="shareModal" class="modal-bg oculto">
+      <div class="modal-card" style="max-width:460px">
+        <div class="modal-head">
+          <b>Share / Cast to TV</b>
+          <button class="sec sm" id="btCloseShare">Close</button>
+        </div>
+        <div class="modal-body" style="gap:12px;text-align:center">
+          <p class="dica">Open this temporary link in your <b>Smart TV / Phone browser</b> on the same Wi-Fi to stream without downloading. Local playback is paused automatically.</p>
+          <img id="shareQr" alt="TV Share QR" style="border-radius:10px;background:#fff;padding:8px;max-width:200px" />
+          <input id="shareUrlInput" readonly style="width:100%;text-align:center" />
+          <div class="acoes" style="justify-content:center">
+            <button class="prim sm" id="btCopyShare">Copy Link</button>
+            <button class="perigo sm" id="btStopShare">Stop Sharing</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast oculto"></div>
+  </main>
+
+  <footer class="rodape">
+    <span><b>TeleStore</b> · Fast Telegram Cloud Drive · UI inspired by Tele2Drive</span>
+    <span id="versaoApp">v2.1.0</span>
+  </footer>
+
+  <script src="app.js?v=8"></script>
+</body>
+</html>

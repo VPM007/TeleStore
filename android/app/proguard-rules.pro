@@ -1,0 +1,2 @@
+-keep class com.telestore.android.data.** { *; }
+-keep class com.telestore.android.sync.** { *; }

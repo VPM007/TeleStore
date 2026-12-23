@@ -1,0 +1,20 @@
+{
+  "name": "telestore",
+  "version": "1.0.0",
+  "description": "TeleStore — Ultra-lightweight, secure, Google Drive-style unlimited cloud storage powered by Telegram",
+  "main": "server.js",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/test-crypto.js && node test/test-config-store.js && node test/test-index-store.js && node test/test-split-stream.js && node test/test-api-security.js"
+  },
+  "dependencies": {
+    "big-integer": "^1.6.52",
+    "qrcode": "^1.5.4",
+    "telegram": "^2.26.22"
+  }
+}
