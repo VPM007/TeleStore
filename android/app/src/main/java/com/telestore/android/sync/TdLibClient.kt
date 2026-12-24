@@ -255,6 +255,35 @@ class TdLibClient(
         return 0L
     }
 
+    /**
+     * Download a Telegram document/photo message by message ID (or legacy Tele2Drive msgId)
+     * into TDLib's local file cache and return its local file path for full-screen viewing!
+     */
+    suspend fun downloadMessageFile(chatIdStr: String, msgId: Long): String? {
+        val chatId = chatIdStr.toLongOrNull()?.takeIf { it != 0L } ?: ensureMainChannel()
+        if (chatId == 0L || msgId <= 0L) return null
+
+        // TDLib message IDs are shifted (serverMsgId << 20); handle both raw TDLib IDs and server IDs
+        val candidateIds = listOf(msgId, msgId shl 20)
+        var msg: TdApi.Message? = null
+        for (id in candidateIds) {
+            msg = sendAwait<TdApi.Message>(TdApi.GetMessage(chatId, id))
+            if (msg != null) break
+        }
+        if (msg == null) return null
+
+        val fileId = when (val c = msg.content) {
+            is TdApi.MessageDocument -> c.document.document.id
+            is TdApi.MessagePhoto -> c.photo.sizes.maxByOrNull { it.photo.size }?.photo?.id
+            is TdApi.MessageVideo -> c.video.video.id
+            is TdApi.MessageAudio -> c.audio.audio.id
+            else -> null
+        } ?: return null
+
+        val downloaded = sendAwait<TdApi.File>(TdApi.DownloadFile(fileId, 32, 0, 0, true)) ?: return null
+        return downloaded.local?.path?.takeIf { it.isNotBlank() && File(it).exists() }
+    }
+
     suspend fun pullCloudIndex(): Int {
         val chatId = ensureMainChannel()
         if (chatId == 0L) return 0

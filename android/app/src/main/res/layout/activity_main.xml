@@ -5,19 +5,19 @@
     android:background="@color/ts_bg"
     android:orientation="vertical">
 
-    <!-- Top Header -->
+    <!-- Google Photos-style Top Header -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@color/ts_card"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="16dp"
+        android:paddingHorizontal="14dp"
         android:paddingVertical="10dp">
 
         <ImageView
-            android:layout_width="32dp"
-            android:layout_height="32dp"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
             android:contentDescription="@string/app_name"
             android:src="@mipmap/ic_launcher" />
 
@@ -31,7 +31,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="TeleStore"
+                android:text="TeleStore Photos"
                 android:textColor="@color/ts_text"
                 android:textSize="17sp"
                 android:textStyle="bold" />
@@ -42,256 +42,100 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:singleLine="true"
-                android:text="Connecting..."
+                android:text="Connecting…"
                 android:textColor="@color/ts_green"
-                android:textSize="11.5sp" />
+                android:textSize="11sp" />
         </LinearLayout>
 
         <TextView
             android:id="@+id/btnTheme"
             android:layout_width="wrap_content"
-            android:layout_height="32dp"
+            android:layout_height="30dp"
             android:background="@drawable/bg_pill_blue"
             android:gravity="center"
-            android:paddingHorizontal="12dp"
+            android:paddingHorizontal="10dp"
             android:text="Light"
             android:textColor="@color/ts_blue"
-            android:textSize="12sp"
+            android:textSize="11.5sp"
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/btnAccount"
+            android:id="@+id/btnFolders"
             android:layout_width="wrap_content"
-            android:layout_height="32dp"
-            android:layout_marginStart="8dp"
+            android:layout_height="30dp"
+            android:layout_marginStart="6dp"
             android:background="@drawable/bg_input"
             android:gravity="center"
             android:paddingHorizontal="10dp"
-            android:text="Sign Out"
+            android:text="Folders"
             android:textColor="@color/ts_text"
             android:textSize="11.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Fixed Compact Controls Area -->
+    <!-- Live Backup Status Banner (exact Google Photos feel!) -->
     <LinearLayout
+        android:id="@+id/bannerSyncStatus"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical"
+        android:background="@color/ts_blue_soft"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
         android:paddingHorizontal="14dp"
-        android:paddingTop="10dp"
-        android:paddingBottom="6dp">
+        android:paddingVertical="8dp">
 
-        <!-- Search Bar -->
-        <EditText
-            android:id="@+id/inputSearch"
-            android:layout_width="match_parent"
-            android:layout_height="42dp"
-            android:layout_marginBottom="10dp"
-            android:background="@drawable/bg_card"
-            android:hint="Search all files across folders…"
-            android:inputType="text"
-            android:paddingHorizontal="14dp"
+        <TextView
+            android:id="@+id/txtLiveSyncBanner"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
             android:singleLine="true"
+            android:text="Backup status: Checking…"
             android:textColor="@color/ts_text"
-            android:textColorHint="@color/ts_muted"
-            android:textSize="13.5sp" />
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
 
-        <!-- Compact 3-Stat Row -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="10dp"
-            android:orientation="horizontal">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="5dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_card"
-                android:gravity="center"
-                android:orientation="vertical"
-                android:paddingVertical="10dp">
-
-                <TextView
-                    android:id="@+id/txtStatFiles"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="0"
-                    android:textColor="@color/ts_blue"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Files"
-                    android:textColor="@color/ts_muted"
-                    android:textSize="11sp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginHorizontal="3dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_card"
-                android:gravity="center"
-                android:orientation="vertical"
-                android:paddingVertical="10dp">
-
-                <TextView
-                    android:id="@+id/txtStatSize"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="0 B"
-                    android:textColor="@color/ts_blue"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="On Cloud"
-                    android:textColor="@color/ts_muted"
-                    android:textSize="11sp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="5dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_card"
-                android:gravity="center"
-                android:orientation="vertical"
-                android:paddingVertical="10dp">
-
-                <TextView
-                    android:id="@+id/txtStatCache"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="0 B"
-                    android:textColor="@color/ts_green"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Cache"
-                    android:textColor="@color/ts_muted"
-                    android:textSize="11sp" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <!-- Compact Auto-Sync Bar -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_card"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="14dp"
-            android:paddingVertical="8dp">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Auto-Sync"
-                    android:textColor="@color/ts_text"
-                    android:textSize="13.5sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/txtAutoSyncSub"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="OFF · Duplicate-proof backup"
-                    android:textColor="@color/ts_muted"
-                    android:textSize="11sp" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/btnFolders"
-                android:layout_width="wrap_content"
-                android:layout_height="30dp"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_input"
-                android:gravity="center"
-                android:paddingHorizontal="10dp"
-                android:text="Folders"
-                android:textColor="@color/ts_text"
-                android:textSize="11.5sp"
-                android:textStyle="bold" />
-
-            <androidx.appcompat.widget.SwitchCompat
-                android:id="@+id/switchAutoSync"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content" />
-        </LinearLayout>
-
-        <!-- List Section Header -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/txtSectionTitle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="My Drive"
-                android:textColor="@color/ts_text"
-                android:textSize="14.5sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/btnSyncNow"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_pill_blue"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="4dp"
-                android:text="Sync Now"
-                android:textColor="@color/ts_blue"
-                android:textSize="11.5sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/btnClearCache"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_input"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="4dp"
-                android:text="Clear Cache"
-                android:textColor="@color/ts_muted"
-                android:textSize="11.5sp" />
-        </LinearLayout>
+        <TextView
+            android:id="@+id/btnSyncNow"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:background="@drawable/bg_btn_primary"
+            android:gravity="center"
+            android:paddingHorizontal="10dp"
+            android:text="Back up"
+            android:textColor="@color/ts_white"
+            android:textSize="11sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Ultra-Fast Recycled List (60/120fps even with 10,000+ files!) -->
+    <!-- Search Bar (visible on Cloud / Search) -->
+    <EditText
+        android:id="@+id/inputSearch"
+        android:layout_width="match_parent"
+        android:layout_height="40dp"
+        android:layout_marginHorizontal="12dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginBottom="4dp"
+        android:background="@drawable/bg_card"
+        android:hint="Search photos, videos, PDFs…"
+        android:inputType="text"
+        android:paddingHorizontal="14dp"
+        android:singleLine="true"
+        android:textColor="@color/ts_text"
+        android:textColorHint="@color/ts_muted"
+        android:textSize="13sp" />
+
+    <!-- Main 3-Column Photo Grid (Photos tab) & File List (Cloud / Trash tabs) -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recyclerFiles"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:clipToPadding="false"
-        android:paddingHorizontal="14dp"
-        android:paddingTop="4dp"
-        android:paddingBottom="12dp" />
+        android:paddingHorizontal="4dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="10dp" />
 
     <TextView
         android:id="@+id/txtEmptyState"
@@ -300,48 +144,38 @@
         android:layout_weight="1"
         android:gravity="center"
         android:padding="24dp"
-        android:text="No files yet."
+        android:text="No items yet."
         android:textColor="@color/ts_muted"
         android:textSize="13.5sp"
         android:visibility="gone" />
 
-    <!-- Bottom Navigation Bar -->
+    <!-- Google Photos-style Bottom Navigation Bar -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="56dp"
+        android:layout_height="58dp"
         android:background="@color/ts_card"
         android:gravity="center"
         android:orientation="horizontal"
         android:paddingHorizontal="8dp">
 
         <TextView
-            android:id="@+id/tabDrive"
+            android:id="@+id/tabPhotos"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
             android:gravity="center"
-            android:text="Drive"
+            android:text="Photos"
             android:textColor="@color/ts_blue"
             android:textSize="13sp"
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/tabRecent"
+            android:id="@+id/tabCloud"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
             android:gravity="center"
-            android:text="Recent"
-            android:textColor="@color/ts_muted"
-            android:textSize="13sp" />
-
-        <TextView
-            android:id="@+id/tabStarred"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:text="Starred"
+            android:text="Cloud"
             android:textColor="@color/ts_muted"
             android:textSize="13sp" />
 
@@ -352,6 +186,16 @@
             android:layout_weight="1"
             android:gravity="center"
             android:text="Trash"
+            android:textColor="@color/ts_muted"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/tabAccount"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="Sign Out"
             android:textColor="@color/ts_muted"
             android:textSize="13sp" />
     </LinearLayout>

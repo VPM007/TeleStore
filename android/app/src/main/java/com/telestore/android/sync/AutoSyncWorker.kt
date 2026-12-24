@@ -49,7 +49,8 @@ class AutoSyncWorker(
             return Result.success()
         }
 
-        setForeground(createForegroundInfo(0, pending.size, "Checking for new photos & files..."))
+        SyncStatusBus.update(0, pending.size, "Starting backup…")
+        setForeground(createForegroundInfo(0, pending.size, "Starting backup…"))
 
         val gateway = (applicationContext as TeleStoreApp).telegramGateway
         if (gateway == null) {
@@ -85,6 +86,7 @@ class AutoSyncWorker(
                     continue
                 }
 
+                SyncStatusBus.update(idx, pending.size, item.file.name)
                 setForeground(createForegroundInfo(idx, pending.size, item.file.name))
                 val vPath = DevicePrefix.virtualPathForMobile(item.relativePath)
 
@@ -116,6 +118,7 @@ class AutoSyncWorker(
         if (uploaded > 0) {
             runCatching { gateway.syncSharedIndexToCloud() }
         }
+        SyncStatusBus.finish()
         // Re-arm instant ContentUriTrigger so the very next photo triggers automatically!
         scheduleMediaTrigger(applicationContext, prefs)
         return Result.success()
