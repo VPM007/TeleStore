@@ -230,7 +230,8 @@ class TdLibClient(
             val n = nodes.optJSONObject(i) ?: continue
             if (n.optString("type") != "file") continue
             if (n.optLong("trashedAt", 0L) > 0L) continue
-            val vPath = n.optString("path").ifBlank { continue }
+            val vPath = n.optString("path")
+            if (vPath.isBlank()) continue
             val size = n.optLong("size", 0L)
             val mtime = n.optLong("mtime", System.currentTimeMillis())
             val partsArr = n.optJSONArray("parts")
@@ -325,7 +326,7 @@ class TdLibClient(
             true,
             TdApi.FormattedText(caption.take(1000), emptyArray())
         )
-        val msg = sendAwait<TdApi.Message>(TdApi.SendMessage(chatId, 0L, null, null, null, docContent))
+        val msg = sendAwait<TdApi.Message>(TdApi.SendMessage(chatId, null, null, null, null, docContent))
         return msg?.id ?: 0L
     }
 
