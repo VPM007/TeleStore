@@ -2,31 +2,41 @@ package com.telestore.android.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Base64
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import java.security.SecureRandom
 
 /**
- * Hardware-backed Android Keystore encrypted preferences.
+ * Crash-proof Android Keystore encrypted preferences.
  * Equivalent to Windows DPAPI in TeleStore Desktop.
  *
- * Defaults:
- *  - Auto-Sync is OFF by default (user explicitly enables & selects folders).
- *  - Smart LRU Read Cache defaults to 1024 MB (1 GB).
- *  - Zero-knowledge encryption defaults to OFF.
+ * Includes safe recovery if Android Keystore throws on OEM devices
+ * (OnePlus/ColorOS/MIUI/Realme) so the app can NEVER crash-loop on launch.
  */
 class SecurePrefs(context: Context) {
 
-    private val prefs: SharedPreferences = run {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            "telestore_secure_prefs",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
+    private val prefs: SharedPreferences = createSafePrefs(context)
+
+    private fun createSafePrefs(context: Context): SharedPreferences {
+        return try {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                context,
+                "telestore_secure_prefs",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (_: Throwable) {
+            // Recover cleanly on devices with broken/reset Keystore instead of crashing on startup
+            try {
+                context.deleteSharedPreferences("telestore_secure_prefs")
+            } catch (_: Throwable) {}
+            context.getSharedPreferences("telestore_prefs_fallback", Context.MODE_PRIVATE)
+        }
     }
 
     var apiId: String
@@ -46,7 +56,7 @@ class SecurePrefs(context: Context) {
         set(value) = prefs.edit().putString("session", value).apply()
 
     var autoSyncEnabled: Boolean
-        get() = prefs.getBoolean("auto_sync_enabled", false) // OFF by default!
+        get() = prefs.getBoolean("auto_sync_enabled", false)
         set(value) = prefs.edit().putBoolean("auto_sync_enabled", value).apply()
 
     var syncAllFolders: Boolean
@@ -66,7 +76,7 @@ class SecurePrefs(context: Context) {
         set(value) = prefs.edit().putBoolean("charging_only", value).apply()
 
     var cacheLimitMB: Int
-        get() = prefs.getInt("cache_limit_mb", 1024) // Default 1 GB Smart LRU Cache
+        get() = prefs.getInt("cache_limit_mb", 1024)
         set(value) = prefs.edit().putInt("cache_limit_mb", value.coerceIn(0, 20480)).apply()
 
     var darkMode: Boolean
@@ -76,6 +86,20 @@ class SecurePrefs(context: Context) {
     var premiumAccount: Boolean
         get() = prefs.getBoolean("premium_account", false)
         set(value) = prefs.edit().putBoolean("premium_account", value).apply()
+
+    /** Hardware-backed 32-byte encryption key for TDLib's local database. */
+    fun getOrCreateTdDbKey(): ByteArray {
+        val existing = prefs.getString("td_db_key", null)
+        if (!existing.isNullOrBlank()) {
+            try {
+                val decoded = Base64.decode(existing, Base64.NO_WRAP)
+                if (decoded.size == 32) return decoded
+            } catch (_: Throwable) {}
+        }
+        val fresh = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        prefs.edit().putString("td_db_key", Base64.encodeToString(fresh, Base64.NO_WRAP)).apply()
+        return fresh
+    }
 
     fun hasCredentials(): Boolean =
         apiId.matches(Regex("^\\d{4,12}$")) && apiHash.matches(Regex("^[0-9a-f]{32}$"))

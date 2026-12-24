@@ -13,6 +13,12 @@ import com.telestore.android.sync.TdLibClient
 import com.telestore.android.sync.TelegramGateway
 import java.io.File
 
+/**
+ * Crash-safe Application class:
+ *  - Never starts native TDLib blindly inside onCreate() (prevents boot crash loops!).
+ *  - Records uncaught exceptions to filesDir/last_crash.txt for instant diagnosis.
+ *  - Recovers cleanly if Keystore/SharedPreferences or WorkManager throws on OEM ROMs.
+ */
 class TeleStoreApp : Application() {
 
     lateinit var prefs: SecurePrefs
@@ -28,6 +34,8 @@ class TeleStoreApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        installCrashRecorder()
+
         prefs = SecurePrefs(this)
         syncDb = SyncDatabase(this)
         lruCache = SmartLruCache(
@@ -37,27 +45,43 @@ class TeleStoreApp : Application() {
         tdLib = TdLibClient(this, prefs, syncDb)
         telegramGateway = tdLib
 
-        if (prefs.hasCredentials()) {
-            tdLib.startIfNeeded()
-        }
+        // Apply theme safely
+        try {
+            AppCompatDelegate.setDefaultNightMode(
+                if (prefs.darkMode) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+            )
+        } catch (_: Throwable) {}
 
-        AppCompatDelegate.setDefaultNightMode(
-            if (prefs.darkMode) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
-        )
         createNotificationChannel()
-        AutoSyncWorker.schedule(this, prefs)
+
+        // Only schedule WorkManager safely if Auto-Sync was explicitly turned ON
+        try {
+            AutoSyncWorker.schedule(this, prefs)
+        } catch (_: Throwable) {}
+    }
+
+    private fun installCrashRecorder() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                File(filesDir, "last_crash.txt").writeText(throwable.stackTraceToString())
+            } catch (_: Throwable) {}
+            prev?.uncaughtException(thread, throwable)
+        }
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(
-                SYNC_CHANNEL_ID,
-                getString(R.string.sync_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.sync_channel_desc)
-            }
-            getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+            try {
+                val ch = NotificationChannel(
+                    SYNC_CHANNEL_ID,
+                    getString(R.string.sync_channel_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = getString(R.string.sync_channel_desc)
+                }
+                getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
+            } catch (_: Throwable) {}
         }
     }
 

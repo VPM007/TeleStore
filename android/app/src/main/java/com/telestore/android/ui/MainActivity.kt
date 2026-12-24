@@ -58,6 +58,11 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(R.layout.activity_main)
 
+        // Start TDLib lazily & safely after UI is already visible (never crashes Application.onCreate)
+        if (app.prefs.hasCredentials()) {
+            app.tdLib.startIfNeeded()
+        }
+
         // Automatically pull existing Windows PC cloud files as soon as TDLib connects!
         lifecycleScope.launch {
             app.tdLib.authState.collectLatest { st ->
@@ -70,6 +75,8 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this@MainActivity, "Synced $imported file(s) from Telegram Cloud!", Toast.LENGTH_SHORT).show()
                     }
                     refreshList()
+                } else if (st is AuthState.Error) {
+                    txtAccountStatus.text = "Engine error: ${st.message}"
                 }
             }
         }
