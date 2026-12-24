@@ -1,0 +1,173 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/ts_bg"
+    android:orientation="vertical">
+
+    <!-- Top Bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/ts_card"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="12dp">
+
+        <TextView
+            android:id="@+id/btnBack"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_input"
+            android:gravity="center"
+            android:paddingHorizontal="12dp"
+            android:text="← Back"
+            android:textColor="@color/ts_text"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:text="Backup Folders"
+            android:textColor="@color/ts_text"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnSaveFolders"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_btn_primary"
+            android:gravity="center"
+            android:paddingHorizontal="14dp"
+            android:text="Save"
+            android:textColor="@color/ts_white"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <!-- Permission Card -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_card"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="14dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="All Files Access"
+                        android:textColor="@color/ts_text"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Needed for PDF, ZIP, Excel &amp; Docs backup"
+                        android:textColor="@color/ts_muted"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/btnGrantAllFiles"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:background="@drawable/bg_pill_blue"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="Allow"
+                    android:textColor="@color/ts_blue"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Backup Rules Card -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:text="Backup Rules"
+                    android:textColor="@color/ts_blue"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold" />
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/swAuto"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:text="Auto-Sync new photos &amp; videos"
+                    android:textColor="@color/ts_text" />
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/swWifi"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:text="Wi-Fi only"
+                    android:textColor="@color/ts_text" />
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/swCharging"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:text="Only while charging"
+                    android:textColor="@color/ts_text" />
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/swAllFolders"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:text="Back up ALL device folders"
+                    android:textColor="@color/ts_text" />
+            </LinearLayout>
+
+            <!-- Modern Gallery-Style Folder Cards -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:text="Choose Folders (Google Photos style)"
+                android:textColor="@color/ts_blue"
+                android:textSize="13.5sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:id="@+id/folderCardsContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>
