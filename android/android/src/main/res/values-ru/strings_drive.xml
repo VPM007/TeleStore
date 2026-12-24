@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Textos do Google Drive do Teldra. -->
+<resources>
+    <string name="drive_intro">Подключите Google Drive с помощью собственных учётных данных Google (тип «Приложение для ПК») — тех же, что вы используете в Teldra на компьютере. Это займёт несколько минут, и доступ будет только у вас.</string>
+    <string name="drive_steps">1. Откройте console.cloud.google.com и создайте проект (или используйте проект Teldra на компьютере).\n2. API и сервисы → Библиотека → включите «Google Drive API».\n3. Google Auth Platform → Аудитория → добавьте свою почту как тестового пользователя.\n4. Клиенты → Создать клиент → тип «Приложение для ПК».\n5. Сразу скачайте JSON-файл (Google показывает полный секрет только при создании клиента) и импортируйте его сюда.</string>
+    <string name="drive_copy_steps">Скопировать шаги</string>
+    <string name="drive_open_console">Открыть Google Cloud</string>
+    <string name="drive_sign_in">Войти через Google</string>
+    <string name="drive_waiting_browser">Завершите вход в браузере и вернитесь в Teldra.</string>
+    <string name="drive_my_drive">Мой диск</string>
+    <string name="drive_shared">Доступные мне</string>
+    <string name="drive_search_hint">Имя файла</string>
+    <string name="drive_sign_out">Выйти</string>
+    <string name="drive_error">Не удалось прочитать Google Drive</string>
+    <string name="drive_retry">Повторить</string>
+    <string name="drive_empty">Эта папка пуста.</string>
+    <string name="drive_search_empty">Ничего не найдено.</string>
+    <string name="drive_open_failed">Не удалось открыть файл</string>
+    <string name="drive_no_app">Нет приложения, которое может открыть этот файл</string>
+    <string name="drive_title">Google Drive</string>
+    <string name="drive_subtitle">Просматривайте, воспроизводите и редактируйте файлы на Drive</string>
+    <string name="gdrive_err_no_credential">Нет учётных данных</string>
+    <string name="gdrive_err_no_reply">Нет ответа от Google</string>
+    <string name="gdrive_err_bad_reply">Неверный ответ</string>
+    <string name="gdrive_err_no_code">Нет кода авторизации</string>
+    <string name="gdrive_err_exchange">Ошибка при обмене кода</string>
+    <string name="gdrive_err_no_refresh">Google не вернул токен обновления</string>
+    <string name="gdrive_err_no_session">Нет входа в Google Drive</string>
+    <string name="gdrive_err_session_expired">Сеанс Google истёк</string>
+    <string name="gdrive_err_no_upload_url">Нет адреса для загрузки</string>
+    <string name="gdrive_page_ok_title">✓ Teldra подключён к Google Drive</string>
+    <string name="gdrive_page_fail_title">Не удалось подключиться</string>
+    <string name="gdrive_page_ok_text">Можно вернуться в приложение Teldra.</string>
+    <string name="gdrive_page_fail_text">Вернитесь в приложение Teldra и попробуйте ещё раз.</string>
+    <string name="crash_report_subject">Teldra: отчёт об ошибке</string>
+    <string name="drive_refused_title">Google Drive не подключён</string>
+    <string name="drive_refused_key">Google отклонил ключ (Client ID или Client secret), сохранённый в Teldra.</string>
+    <string name="drive_refused_session">Сеанс аккаунта Google завершён или отозван.</string>
+    <string name="drive_refused_list">Показан последний сохранённый список: открыть, отправить или изменить ничего нельзя.</string>
+    <string name="drive_reconnect">Подключить снова</string>
+    <string name="drive_pause">Временно отключить</string>
+    <string name="drive_paused">Google Drive отключён</string>
+    <string name="drive_paused_text">Google Drive отключён: файлы не видны ни в приложении, ни в средстве выбора файлов Android. Аккаунт сохранён.</string>
+    <string name="drive_resume">Включить снова</string>
+    <string name="drive_import_json">Импортировать JSON-файл из Google Cloud</string>
+    <string name="drive_json_invalid">Этот файл не является учётными данными Google Cloud типа «Приложение для ПК». Скачайте JSON этого клиента и повторите попытку.</string>
+    <string name="drive_signing_in">Выполняется вход в аккаунт Google. Это может занять некоторое время, подождите…</string>
+    <string name="drive_loading">Чтение Google Drive. Это может занять некоторое время, подождите…</string>
+    <string name="drive_paste_json">или вставьте сюда содержимое JSON</string>
+    <string name="drive_json_incomplete">Это не полный JSON клиента «Приложение для ПК». Скопируйте весь файл, от { до }.</string>
+    <string name="drive_enter_manually">Ввести вручную</string>
+    <string name="drive_manual_hint">Google показывает полный Client secret только при создании клиента. Позже он виден не полностью и не подходит: создайте новый секрет и скачайте JSON.</string>
+    <string name="drive_key_ready">✓ Ключ готов. Теперь войдите через Google.</string>
+</resources>

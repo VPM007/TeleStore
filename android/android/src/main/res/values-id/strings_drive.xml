@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Textos do Google Drive do Teldra. -->
+<resources>
+    <string name="drive_intro">Hubungkan Google Drive Anda dengan kredensial Google Anda sendiri (jenis \"Aplikasi desktop\"), sama dengan yang Anda pakai di Teldra di PC. Hanya perlu beberapa menit dan hanya Anda yang punya akses.</string>
+    <string name="drive_steps">1. Buka console.cloud.google.com dan buat proyek (atau pakai proyek dari Teldra di PC).\n2. API &amp; Layanan → Library → aktifkan \"Google Drive API\".\n3. Google Auth Platform → Audiens → tambahkan email Anda sebagai pengguna uji.\n4. Klien → Buat klien → jenis \"Aplikasi desktop\".\n5. Segera unduh file JSON (Google hanya menampilkan rahasia lengkap saat klien dibuat) dan impor di sini.</string>
+    <string name="drive_copy_steps">Salin langkah</string>
+    <string name="drive_open_console">Buka Google Cloud</string>
+    <string name="drive_sign_in">Masuk dengan Google</string>
+    <string name="drive_waiting_browser">Selesaikan proses masuk di browser, lalu kembali ke Teldra.</string>
+    <string name="drive_my_drive">Drive Saya</string>
+    <string name="drive_shared">Dibagikan kepada saya</string>
+    <string name="drive_search_hint">Nama file</string>
+    <string name="drive_sign_out">Keluar</string>
+    <string name="drive_error">Tidak dapat membaca Google Drive</string>
+    <string name="drive_retry">Coba lagi</string>
+    <string name="drive_empty">Folder ini kosong.</string>
+    <string name="drive_search_empty">Tidak ada yang ditemukan.</string>
+    <string name="drive_open_failed">Tidak dapat membuka file</string>
+    <string name="drive_no_app">Tidak ada aplikasi yang bisa membuka file ini</string>
+    <string name="drive_title">Google Drive</string>
+    <string name="drive_subtitle">Jelajahi, putar, dan edit file Drive Anda</string>
+    <string name="gdrive_err_no_credential">Kredensial belum ada</string>
+    <string name="gdrive_err_no_reply">Tidak ada respons dari Google</string>
+    <string name="gdrive_err_bad_reply">Respons tidak valid</string>
+    <string name="gdrive_err_no_code">Tidak ada kode otorisasi</string>
+    <string name="gdrive_err_exchange">Gagal menukar kode</string>
+    <string name="gdrive_err_no_refresh">Google tidak mengembalikan refresh token</string>
+    <string name="gdrive_err_no_session">Belum masuk ke Google Drive</string>
+    <string name="gdrive_err_session_expired">Sesi Google kedaluwarsa</string>
+    <string name="gdrive_err_no_upload_url">Tidak ada alamat unggahan</string>
+    <string name="gdrive_page_ok_title">✓ Teldra terhubung ke Google Drive</string>
+    <string name="gdrive_page_fail_title">Tidak dapat terhubung</string>
+    <string name="gdrive_page_ok_text">Anda bisa kembali ke aplikasi Teldra.</string>
+    <string name="gdrive_page_fail_text">Kembali ke aplikasi Teldra lalu coba lagi.</string>
+    <string name="crash_report_subject">Teldra: laporan galat</string>
+    <string name="drive_refused_title">Google Drive tidak terhubung</string>
+    <string name="drive_refused_key">Google menolak kunci (Client ID atau Client secret) yang tersimpan di Teldra.</string>
+    <string name="drive_refused_session">Sesi akun Google telah berakhir atau dicabut.</string>
+    <string name="drive_refused_list">Daftar ini adalah salinan terakhir: tidak ada yang bisa dibuka, dikirim, atau diubah.</string>
+    <string name="drive_reconnect">Hubungkan lagi</string>
+    <string name="drive_pause">Nonaktifkan sementara</string>
+    <string name="drive_paused">Google Drive dinonaktifkan</string>
+    <string name="drive_paused_text">Google Drive dinonaktifkan: file tidak muncul di aplikasi maupun di pemilih file Android. Akun tetap tersimpan.</string>
+    <string name="drive_resume">Aktifkan lagi</string>
+    <string name="drive_import_json">Impor file JSON dari Google Cloud</string>
+    <string name="drive_json_invalid">File ini bukan kredensial Google Cloud jenis \"Aplikasi desktop\". Unduh JSON klien tersebut lalu coba lagi.</string>
+    <string name="drive_signing_in">Sedang masuk ke akun Google. Ini bisa memakan waktu, harap tunggu…</string>
+    <string name="drive_loading">Sedang membaca Google Drive. Ini bisa memakan waktu, harap tunggu…</string>
+    <string name="drive_paste_json">atau tempel isi JSON di sini</string>
+    <string name="drive_json_incomplete">Ini bukan JSON lengkap dari klien \"Aplikasi desktop\". Salin seluruh file, dari { sampai }.</string>
+    <string name="drive_enter_manually">Masukkan manual</string>
+    <string name="drive_manual_hint">Google hanya menampilkan Client secret lengkap saat klien dibuat. Setelah itu tampil terpotong dan tidak bisa dipakai: buat rahasia baru dan unduh JSON-nya.</string>
+    <string name="drive_key_ready">✓ Kunci siap. Sekarang masuk dengan Google.</string>
+</resources>

@@ -1,18 +1,42 @@
 pluginManagement {
     repositories {
-        google()
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
         mavenCentral()
         gradlePluginPortal()
     }
 }
+plugins {
+    id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
+}
+@Suppress("UnstableApiUsage")
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        mavenLocal {
+            content { includeModule("androidx.media3", "media3-decoder-ffmpeg") }
+        }
         google()
         mavenCentral()
-        maven { url = uri("https://jitpack.io") }
+        maven("https://jitpack.io") {
+            content {
+                includeGroup("com.github.tdlibx")
+            }
+        }
+        maven("https://mvn.mchv.eu/repository/mchv/") {
+            content {
+                includeGroup("it.tdlight")
+            }
+        }
     }
 }
 
-rootProject.name = "TeleStoreAndroid"
-include(":app")
+rootProject.name = "TeleStore"
+include(":android")
+include(":shared")
+include(":ui")
