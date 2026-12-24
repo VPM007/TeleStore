@@ -575,14 +575,7 @@ private fun CollectionLinks(
     onOpenGoogleDrive: () -> Unit
 ) {
     GroupedList(horizontalPadding = 0.dp) {
-        add {
-            CollectionRow(
-                icon = Icons.Filled.Cloud,
-                title = stringResource(Res.string.home_google_drive),
-                subtitle = stringResource(Res.string.home_google_drive_subtitle),
-                onClick = onOpenGoogleDrive
-            )
-        }
+        // Google Drive link removed per TeleStore configuration (Telegram only)
         CollectionType.entries.forEach { collection ->
             val visible = when (collection) {
                 CollectionType.ARCHIVED -> showArchived

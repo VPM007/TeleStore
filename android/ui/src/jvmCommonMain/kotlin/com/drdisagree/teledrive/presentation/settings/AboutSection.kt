@@ -133,25 +133,7 @@ fun AboutSection(state: SettingsUiState, viewModel: SettingsViewModel) {
         }
     }
 
-    SettingsSectionTitle(stringResource(Res.string.about_section_project))
-    SettingsGroup {
-        add {
-            SettingsClickRow(
-                title = stringResource(Res.string.about_source_code),
-                icon = Icons.Filled.Code,
-                subtitle = stringResource(Res.string.about_source_code_summary),
-                onClick = { urlOpener.open(AppLinks.REPOSITORY) }
-            )
-        }
-        add {
-            SettingsClickRow(
-                title = stringResource(Res.string.about_donate),
-                icon = Icons.Filled.Coffee,
-                subtitle = stringResource(Res.string.about_donate_summary),
-                onClick = { urlOpener.open(AppLinks.DONATE) }
-            )
-        }
-    }
+    // Source code and Donate project links removed per TeleStore configuration
 
     (updateState as? UpdateState.Available)?.let { available ->
         UpdateDialog(

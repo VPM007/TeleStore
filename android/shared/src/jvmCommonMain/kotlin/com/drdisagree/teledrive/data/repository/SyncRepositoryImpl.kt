@@ -95,11 +95,45 @@ class SyncRepositoryImpl(
 
     override suspend fun syncOnStart(): AppResult<SyncStats> {
         fileDao.repairBackedUpStates()
-        return runSync(incremental = fileDao.fileCount(activeChannel.id()) > 0).also {
-            // Teldra: os outros discos ligados ao mesmo tempo também ficam em dia.
+        val mainChatId = activeChannel.id()
+        return runSync(incremental = fileDao.fileCount(mainChatId) > 0).also {
+            importWindowsFolders(mainChatId)
+            // Also keep other enabled Telegram disks in sync.
             val prefs = settingsRepository.preferences.first()
             prefs.extraActiveChats.filter { it != prefs.storageChatId }.forEach { extra ->
-                runCatching { syncChannel(extra) }
+                runCatching {
+                    syncChannel(extra)
+                    importWindowsFolders(extra)
+                }
+            }
+        }
+    }
+
+    /**
+     * Imports folder structure from Windows TeleStore's `teledisco-indice.json`
+     * so folders like `photo_backup`, `Telegram`, `Saved Messages`, etc. appear
+     * inside Android's Files tab matching Windows.
+     */
+    private suspend fun importWindowsFolders(chatId: Long) {
+        if (chatId == 0L) return
+        runCatching {
+            val snapshot = telegramClient.readWindowsIndexSnapshot(chatId) ?: return@runCatching
+            val allPaths = LinkedHashSet<String>()
+            snapshot.folders.forEach { raw ->
+                val clean = raw.trim('/').trim()
+                if (clean.isNotEmpty()) allPaths.add(clean)
+            }
+            snapshot.files.forEach { entry ->
+                val cleanParent = entry.parent.trim('/').trim()
+                if (cleanParent.isNotEmpty()) allPaths.add(cleanParent)
+            }
+            for (folderPath in allPaths) {
+                runCatching {
+                    folderPathResolver.resolveOrCreate(folderPath, chatId = chatId)
+                }
+            }
+            if (allPaths.isNotEmpty()) {
+                SafeLog.d(TAG, "Imported ${allPaths.size} folder(s) from Windows teledisco-indice.json")
             }
         }
     }
