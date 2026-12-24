@@ -1,8 +1,14 @@
 <resources>
-    <color name="ts_bg_dark">#0E1621</color>
-    <color name="ts_panel_dark">#17212B</color>
-    <color name="ts_blue">#2AABEE</color>
-    <color name="ts_green">#4FDC7C</color>
-    <color name="ts_text_dark">#E9F2FA</color>
-    <color name="ts_muted_dark">#8BA3B8</color>
+    <!-- Crisp Light Palette -->
+    <color name="ts_bg">#F3F6FA</color>
+    <color name="ts_card">#FFFFFF</color>
+    <color name="ts_card_stroke">#DFE7F0</color>
+    <color name="ts_surface">#EBF0F6</color>
+    <color name="ts_text">#0F1E2E</color>
+    <color name="ts_muted">#5B7188</color>
+    <color name="ts_blue">#1D9BF0</color>
+    <color name="ts_blue_soft">#1A1D9BF0</color>
+    <color name="ts_green">#16A34A</color>
+    <color name="ts_danger">#E11D48</color>
+    <color name="ts_white">#FFFFFF</color>
 </resources>

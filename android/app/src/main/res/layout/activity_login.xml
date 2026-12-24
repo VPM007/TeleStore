@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/ts_bg"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="24dp">
+
+        <!-- App Icon + Brand -->
+        <ImageView
+            android:layout_width="68dp"
+            android:layout_height="68dp"
+            android:contentDescription="@string/app_name"
+            android:src="@mipmap/ic_launcher" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="TeleStore"
+            android:textColor="@color/ts_text"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="24dp"
+            android:gravity="center"
+            android:text="Sign in to sync your phone with Telegram Cloud"
+            android:textColor="@color/ts_muted"
+            android:textSize="14sp" />
+
+        <!-- Sleek Login Card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="20dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Telegram App Credentials"
+                android:textColor="@color/ts_blue"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="14dp"
+                android:text="Get your free api_id &amp; api_hash from my.telegram.org → API development tools. Stored encrypted in Android Keystore."
+                android:textColor="@color/ts_muted"
+                android:textSize="12.5sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="API ID"
+                android:textColor="@color/ts_muted"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/inputApiId"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_input"
+                android:hint="e.g. 12345678"
+                android:inputType="number"
+                android:paddingHorizontal="14dp"
+                android:textColor="@color/ts_text"
+                android:textColorHint="@color/ts_muted" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="API Hash"
+                android:textColor="@color/ts_muted"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/inputApiHash"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_input"
+                android:hint="32 hexadecimal characters"
+                android:inputType="textPassword"
+                android:paddingHorizontal="14dp"
+                android:textColor="@color/ts_text"
+                android:textColorHint="@color/ts_muted" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Telegram Phone Number (with country code)"
+                android:textColor="@color/ts_muted"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/inputPhone"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="16dp"
+                android:background="@drawable/bg_input"
+                android:hint="+91 9876543210"
+                android:inputType="phone"
+                android:paddingHorizontal="14dp"
+                android:textColor="@color/ts_text"
+                android:textColorHint="@color/ts_muted" />
+
+            <TextView
+                android:id="@+id/txtLoginError"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:textColor="@color/ts_danger"
+                android:textSize="12.5sp"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnSaveAndContinue"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:background="@drawable/bg_btn_primary"
+                android:text="Save &amp; Continue to TeleStore"
+                android:textAllCaps="false"
+                android:textColor="@color/ts_white"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:gravity="center"
+                android:text="Note: Live MTProto OTP/QR sign-in connects once the TDLib Android binary is added to the build."
+                android:textColor="@color/ts_muted"
+                android:textSize="11.5sp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="Designed and Developed by MK"
+            android:textColor="@color/ts_muted"
+            android:textSize="12sp" />
+    </LinearLayout>
+</ScrollView>

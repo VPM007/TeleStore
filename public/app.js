@@ -123,6 +123,18 @@
     const tc = app.stats?.trashCount || 0;
     $('trashBadge').textContent = tc > 0 ? `(${tc})` : '';
 
+    // Overall folder/session upload summary counter
+    const ss = app.sessionStats || { uploaded: 0, skipped: 0, bytes: 0 };
+    const sumEl = $('sessionSummary');
+    if (sumEl) {
+      if (ss.uploaded > 0 || ss.skipped > 0) {
+        sumEl.classList.remove('oculto');
+        sumEl.textContent = `Session progress: ${ss.uploaded} file(s) uploaded (${fmtBytes(ss.bytes)})${ss.skipped > 0 ? ` · ${ss.skipped} duplicate(s) skipped` : ''}`;
+      } else {
+        sumEl.classList.add('oculto');
+      }
+    }
+
     // Transfers (diff-checked, with RED 1/3 -> GREEN 3/3 part badges + Cancel button!)
     const list = app.transfers || [];
     const transferHash = JSON.stringify(list.map((t) => [t.id, t.partCurrent, t.partTotal, Math.round((t.done / Math.max(1, t.total)) * 100), t.done]));
@@ -222,6 +234,11 @@
       renderBreadcrumbs();
       const items = data.items || [];
       state.currentItems = items;
+      const fCount = items.filter((i) => i.type === 'file').length;
+      const dCount = items.filter((i) => i.type === 'dir').length;
+      if ($('folderCountBadge')) {
+        $('folderCountBadge').textContent = `${fCount} file${fCount === 1 ? '' : 's'}${dCount ? ` · ${dCount} folder${dCount === 1 ? '' : 's'}` : ''}`;
+      }
       state.photoList = items.filter((i) => i.type === 'file' && IMG_RE.test(i.name || '')).map((i) => i.path);
       if (!items.length) {
         const emptyMsg = state.fileView === 'trash'
@@ -240,6 +257,8 @@
           ? `<span class="badge-part-done">${item.parts.length}/${item.parts.length} ✓</span>`
           : '';
         const enc = item.encrypted ? '<span class="badge-enc">ENC</span>' : '';
+        const dotIdx = !isDir && item.name ? item.name.lastIndexOf('.') : -1;
+        const extBadge = dotIdx > 0 ? `<span class="badge-parts">${esc(item.name.slice(dotIdx + 1).toUpperCase().slice(0, 8))}</span>` : '';
         const acts = state.fileView === 'trash'
           ? '<button class="sec sm" data-act="restore">Restore</button><button class="perigo sm" data-act="delperm">Delete forever</button>'
           : `<button class="sec sm" data-act="star" title="Star">${item.starred ? '★' : '☆'}</button>` +
@@ -249,7 +268,7 @@
             '<button class="perigo sm" data-act="trash">Delete</button>';
         return `
           <div class="file-row" data-path="${esc(item.path)}" data-type="${item.type}">
-            <div class="file-name">${isDir ? '📁' : '📄'} ${esc(item.name)} ${enc}</div>
+            <div class="file-name">${isDir ? '📁' : '📄'} ${esc(item.name)} ${extBadge} ${enc}</div>
             <div class="file-dim">${fmtBytes(item.size || 0)}</div>
             <div class="file-dim file-parts-col">${parts}</div>
             <div class="file-acts">${acts}</div>

@@ -291,27 +291,44 @@ class TelegramEngine {
     let cancelled = false;
     const inFlight = new Set();
 
-    const sendPart = (idx, bytes, total) => {
+function withTimeout(promise, ms, label = 'operation') {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+const sendPart = (idx, bytes, total) => {
       const p = (async () => {
         for (let attempt = 0; ; attempt++) {
           if (cancelled) throw new Error('Upload cancelled');
           try {
-            const sender = await self.client.getSender(self.client.session.dcId);
-            await sender.send(
-              isLarge
-                ? new Api.upload.SaveBigFilePart({ fileId, filePart: idx, fileTotalParts: total, bytes })
-                : new Api.upload.SaveFilePart({ fileId, filePart: idx, bytes })
+            const sender = await withTimeout(
+              self.client.getSender(self.client.session.dcId),
+              30000,
+              'getSender'
+            );
+            await withTimeout(
+              sender.send(
+                isLarge
+                  ? new Api.upload.SaveBigFilePart({ fileId, filePart: idx, fileTotalParts: total, bytes })
+                  : new Api.upload.SaveFilePart({ fileId, filePart: idx, bytes })
+              ),
+              45000,
+              `upload part ${idx}`
             );
             wireSent += bytes.length;
             if (onProgress) onProgress(wireSent);
             return;
           } catch (e) {
+            if (cancelled) throw new Error('Upload cancelled');
             if (e.seconds) {
               await new Promise((r) => setTimeout(r, Math.min(e.seconds, 60) * 1000));
               continue;
             }
-            if (attempt < 8) {
-              await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+            if (attempt < 12) {
+              await new Promise((r) => setTimeout(r, Math.min(1000 * (attempt + 1), 8000)));
               continue;
             }
             throw e;

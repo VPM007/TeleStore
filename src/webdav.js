@@ -321,6 +321,16 @@ class WebDavServer {
       return res.end();
     }
 
+    // SMART DUPLICATE SKIP: if exact same path + byte size is already stored on Telegram,
+    // skip re-uploading instantly (even if Windows Explorer clicked Replace)!
+    if (existing && existing.type === 'file' && total !== null && Number(existing.size) === total && Array.isArray(existing.parts) && existing.parts.length > 0) {
+      await this._readBody(req);
+      if (this.state.sessionStats) this.state.sessionStats.skipped++;
+      this.state.emitThrottled();
+      res.writeHead(204);
+      return res.end();
+    }
+
     const isPremium = !!(this.state.config.data.premiumAccount || (this.state.user && this.state.user.premium));
     const configuredPartMB = Number(this.state.config.data.partSizeMB) || 1900;
     const maxPartBytes = Math.min(
@@ -417,6 +427,10 @@ class WebDavServer {
       });
       if (oldParts.length) {
         setTimeout(() => this.state.deleteOrphans(oldParts).catch(() => {}), 2 * 60 * 1000).unref?.();
+      }
+      if (this.state.sessionStats) {
+        this.state.sessionStats.uploaded++;
+        this.state.sessionStats.bytes += totalPlain;
       }
       this.state.scheduleBackup();
       this.log(`[Drive] Uploaded ${p} (${(totalPlain / 1048576).toFixed(2)} MB, ${parts.length} part(s))`);

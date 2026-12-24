@@ -28,10 +28,17 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 function registerWindowsAutoStart(enabled) {
   if (process.platform !== 'win32') return;
   const regPath = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+  const exePath = process.env.TELESTORE_EXE_PATH;
   const vbsPath = path.join(__dirname, 'Start-TeleStore.vbs');
-  if (enabled && fs.existsSync(vbsPath)) {
-    const cmd = `wscript.exe "${vbsPath}"`;
-    execFile('reg.exe', ['add', regPath, '/v', 'TeleStore', '/t', 'REG_SZ', '/d', cmd, '/f'], { windowsHide: true }, () => {});
+  if (enabled) {
+    const cmd = exePath && fs.existsSync(exePath)
+      ? `"${exePath}" --hidden`
+      : fs.existsSync(vbsPath)
+        ? `wscript.exe "${vbsPath}"`
+        : null;
+    if (cmd) {
+      execFile('reg.exe', ['add', regPath, '/v', 'TeleStore', '/t', 'REG_SZ', '/d', cmd, '/f'], { windowsHide: true }, () => {});
+    }
   } else {
     execFile('reg.exe', ['delete', regPath, '/v', 'TeleStore', '/f'], { windowsHide: true }, () => {});
   }
@@ -60,6 +67,7 @@ class TeleStoreApp {
     this.lastError = '';
     this.transfers = new Map();
     this.abortHandlers = new Map();
+    this.sessionStats = { uploaded: 0, skipped: 0, bytes: 0 };
     this._qrCancel = null;
     this._backupTimer = null;
     this._syncTimer = null;
@@ -105,6 +113,7 @@ class TeleStoreApp {
       stats: this.index.stats(),
       cache: this.tg && this.tg.cache ? this.tg.cache.info() : { files: 0, bytes: 0, limitBytes: 0 },
       transfers: [...this.transfers.values()],
+      sessionStats: this.sessionStats,
       settings: {
         autoStart: !!this.config.data.autoStart,
         partSizeMB: Number(this.config.data.partSizeMB) || 1900,
@@ -247,6 +256,11 @@ class TeleStoreApp {
     this.lastError = '';
     this._startBackgroundSync();
     this.emitThrottled();
+    // Auto-mount Windows drive (T:\) automatically on startup/reconnect!
+    if (this.config.data.autoMount !== false && this.mounter.hasRclone()) {
+      this.mountDrive(this.config.data.driveLetter || 'T')
+        .catch((e) => this.log('Auto-mount skipped:', e.message));
+    }
   }
 
   // ---------- Auth Actions ----------

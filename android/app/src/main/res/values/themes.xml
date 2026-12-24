@@ -1,7 +1,9 @@
 <resources>
     <style name="Theme.TeleStore" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/ts_blue</item>
-        <item name="colorSecondary">@color/ts_blue</item>
-        <item name="android:statusBarColor">@color/ts_panel_dark</item>
+        <item name="colorOnPrimary">@color/ts_white</item>
+        <item name="android:windowBackground">@color/ts_bg</item>
+        <item name="android:statusBarColor">@color/ts_bg</item>
+        <item name="android:navigationBarColor">@color/ts_card</item>
     </style>
 </resources>

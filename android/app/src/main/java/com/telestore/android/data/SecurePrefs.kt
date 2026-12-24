@@ -37,6 +37,10 @@ class SecurePrefs(context: Context) {
         get() = prefs.getString("api_hash", "") ?: ""
         set(value) = prefs.edit().putString("api_hash", value.trim().lowercase()).apply()
 
+    var phoneNumber: String
+        get() = prefs.getString("phone_number", "") ?: ""
+        set(value) = prefs.edit().putString("phone_number", value.trim()).apply()
+
     var sessionString: String
         get() = prefs.getString("session", "") ?: ""
         set(value) = prefs.edit().putString("session", value).apply()

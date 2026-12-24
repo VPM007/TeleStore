@@ -114,7 +114,7 @@ class DriveMounter {
       '--timeout=2h',
       '--contimeout=30s',
       '--low-level-retries=20',
-      '--transfers=2',
+      '--transfers=4', // 4 parallel files for faster bulk folder uploads!
       `--cache-dir=${this.cacheDir}`,
       `--volname=${label}`,
       '-o', 'FileSystemName=NTFS', // Required so Windows Explorer allows files >= 4 GB (no FAT32-style block!)

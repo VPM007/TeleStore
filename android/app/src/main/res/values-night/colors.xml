@@ -1,0 +1,14 @@
+<resources>
+    <!-- Sleek Telegram Dark Palette -->
+    <color name="ts_bg">#0E1621</color>
+    <color name="ts_card">#17212B</color>
+    <color name="ts_card_stroke">#263442</color>
+    <color name="ts_surface">#1E2C3A</color>
+    <color name="ts_text">#EDF4FA</color>
+    <color name="ts_muted">#8DA4BA</color>
+    <color name="ts_blue">#2AABEE</color>
+    <color name="ts_blue_soft">#262AABEE</color>
+    <color name="ts_green">#34D399</color>
+    <color name="ts_danger">#FB7185</color>
+    <color name="ts_white">#FFFFFF</color>
+</resources>

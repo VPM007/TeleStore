@@ -4,39 +4,161 @@ import android.content.Intent
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
-import android.view.Gravity
-import android.widget.*
+import android.view.LayoutInflater
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.appcompat.widget.SwitchCompat
+import androidx.core.content.ContextCompat
+import com.telestore.android.R
 import com.telestore.android.TeleStoreApp
 import com.telestore.android.sync.AutoSyncWorker
 
 /**
- * Fluid, ultra-lightweight Native Android UI matching TeleStore Windows v2.1.0:
- *  - Tabs: Drive | Recent | Starred | Trash
- *  - Global Search Bar across all synced files
- *  - Google Photos / Amazon Photos-style instant Auto-Sync card (OFF by default)
- *  - Dark / Light mode toggle
- *  - Smart Auto-Reset LRU Cache card + 1-click Clear Cache (cloud untouched)
- *  - Soft-delete Recycle Bin with Restore (no 30-day auto-empty)
+ * Modern, sleek, lightweight TeleStore Android UI (Material 3 Day/Night).
+ * Mirrors TeleStore Windows v2.4.0 with Login card, Google Photos-style Auto-Sync,
+ * Global Search, Drive / Recent / Starred / Trash tabs, and Smart LRU Cache.
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var app: TeleStoreApp
-    private var currentTab: String = "drive" // drive | recent | starred | trash
-    private var searchQuery: String = ""
+    private var currentTab = "drive"
+    private var searchQuery = ""
+
     private lateinit var listContainer: LinearLayout
-    private lateinit var statsText: TextView
+    private lateinit var txtStatFiles: TextView
+    private lateinit var txtStatSize: TextView
+    private lateinit var txtStatCache: TextView
+    private lateinit var txtAccountStatus: TextView
+    private lateinit var txtAutoSyncSub: TextView
+    private lateinit var txtSectionTitle: TextView
+    private lateinit var btnAccount: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         app = application as TeleStoreApp
-        buildUi()
+
+        // Send straight to Login screen if Telegram credentials haven't been entered yet
+        if (!app.prefs.hasCredentials() && intent.getBooleanExtra("skipLogin", false).not()) {
+            startActivity(Intent(this, LoginActivity::class.java))
+            finish()
+            return
+        }
+
+        setContentView(R.layout.activity_main)
+
+        listContainer = findViewById(R.id.fileListContainer)
+        txtStatFiles = findViewById(R.id.txtStatFiles)
+        txtStatSize = findViewById(R.id.txtStatSize)
+        txtStatCache = findViewById(R.id.txtStatCache)
+        txtAccountStatus = findViewById(R.id.txtAccountStatus)
+        txtAutoSyncSub = findViewById(R.id.txtAutoSyncSub)
+        txtSectionTitle = findViewById(R.id.txtSectionTitle)
+        btnAccount = findViewById(R.id.btnAccount)
+
+        val btnTheme = findViewById<TextView>(R.id.btnTheme)
+        btnTheme.text = if (app.prefs.darkMode) "Light" else "Dark"
+        btnTheme.setOnClickListener {
+            app.prefs.darkMode = !app.prefs.darkMode
+            AppCompatDelegate.setDefaultNightMode(
+                if (app.prefs.darkMode) AppCompatDelegate.MODE_NIGHT_YES
+                else AppCompatDelegate.MODE_NIGHT_NO
+            )
+        }
+
+        btnAccount.setOnClickListener {
+            startActivity(Intent(this, LoginActivity::class.java))
+        }
+
+        val switchAuto = findViewById<SwitchCompat>(R.id.switchAutoSync)
+        switchAuto.isChecked = app.prefs.autoSyncEnabled
+        switchAuto.setOnCheckedChangeListener { _, checked ->
+            app.prefs.autoSyncEnabled = checked
+            AutoSyncWorker.schedule(this, app.prefs)
+            updateHeader()
+            Toast.makeText(
+                this,
+                if (checked) "Auto-Sync ON — new photos sync automatically" else "Auto-Sync OFF (manual mode)",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        findViewById<Button>(R.id.btnFolders).setOnClickListener {
+            startActivity(Intent(this, SyncSettingsActivity::class.java))
+        }
+
+        findViewById<Button>(R.id.btnSyncNow).setOnClickListener {
+            if (!app.prefs.hasCredentials()) {
+                startActivity(Intent(this, LoginActivity::class.java))
+                return@setOnClickListener
+            }
+            AutoSyncWorker.runOnceNow(this)
+            Toast.makeText(this, "Scanning for new photos & files…", Toast.LENGTH_SHORT).show()
+        }
+
+        findViewById<TextView>(R.id.btnClearCache).setOnClickListener {
+            app.lruCache.clearAll()
+            Toast.makeText(this, "Local cache cleared (cloud files untouched).", Toast.LENGTH_SHORT).show()
+            refreshList()
+        }
+
+        findViewById<EditText>(R.id.inputSearch).addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                searchQuery = s?.toString() ?: ""
+                refreshList()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        val tabs = mapOf(
+            "drive" to findViewById<TextView>(R.id.tabDrive),
+            "recent" to findViewById<TextView>(R.id.tabRecent),
+            "starred" to findViewById<TextView>(R.id.tabStarred),
+            "trash" to findViewById<TextView>(R.id.tabTrash)
+        )
+        tabs.forEach { (id, view) ->
+            view.setOnClickListener {
+                currentTab = id
+                tabs.forEach { (otherId, otherView) ->
+                    val active = otherId == id
+                    otherView.setTextColor(
+                        ContextCompat.getColor(this, if (active) R.color.ts_blue else R.color.ts_muted)
+                    )
+                    otherView.paint.isFakeBoldText = active
+                    otherView.invalidate()
+                }
+                refreshList()
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        refreshList()
+        if (::listContainer.isInitialized) {
+            updateHeader()
+            refreshList()
+        }
+    }
+
+    private fun updateHeader() {
+        val hasCreds = app.prefs.hasCredentials()
+        txtAccountStatus.text = if (hasCreds) {
+            if (app.prefs.phoneNumber.isNotEmpty()) "Configured · ${app.prefs.phoneNumber}" else "API key saved"
+        } else {
+            "Not signed in"
+        }
+        btnAccount.text = if (hasCreds) "Account" else "Login"
+        txtAutoSyncSub.text = if (app.prefs.autoSyncEnabled) {
+            "ON · Duplicate-proof background backup"
+        } else {
+            "OFF · Duplicate-proof background backup"
+        }
     }
 
     private fun fmtBytes(bytes: Long): String {
@@ -49,153 +171,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildUi() {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(36, 40, 36, 20)
-        }
-
-        // Header bar (Title + Dark/Light + Settings)
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val title = TextView(this).apply {
-            text = "TeleStore"
-            textSize = 24f
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val btnTheme = Button(this).apply {
-            text = if (app.prefs.darkMode) "Light" else "Dark"
-            setOnClickListener {
-                app.prefs.darkMode = !app.prefs.darkMode
-                AppCompatDelegate.setDefaultNightMode(
-                    if (app.prefs.darkMode) AppCompatDelegate.MODE_NIGHT_YES
-                    else AppCompatDelegate.MODE_NIGHT_NO
-                )
-            }
-        }
-        val btnSettings = Button(this).apply {
-            text = "Folders"
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, SyncSettingsActivity::class.java))
-            }
-        }
-        header.addView(title)
-        header.addView(btnTheme)
-        header.addView(btnSettings)
-        root.addView(header)
-
-        // Google Photos-style instant Auto-Sync quick toggle
-        val autoRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 12, 0, 8)
-        }
-        val autoSwitch = Switch(this).apply {
-            text = "Auto-Sync new photos & videos (no duplicates)"
-            isChecked = app.prefs.autoSyncEnabled
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnCheckedChangeListener { _, checked ->
-                app.prefs.autoSyncEnabled = checked
-                AutoSyncWorker.schedule(this@MainActivity, app.prefs)
-                Toast.makeText(
-                    this@MainActivity,
-                    if (checked) "Auto-Sync ON — new photos sync automatically!" else "Auto-Sync OFF (manual mode).",
-                    Toast.LENGTH_SHORT
-                ).show()
-                refreshList()
-            }
-        }
-        autoRow.addView(autoSwitch)
-        root.addView(autoRow)
-
-        // Stats + Clear Cache row
-        statsText = TextView(this).apply {
-            textSize = 12.5f
-            setPadding(0, 4, 0, 12)
-        }
-        root.addView(statsText)
-
-        // Global Search Bar
-        val searchInput = EditText(this).apply {
-            hint = "Search all synced files across folders…"
-            setSingleLine(true)
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                    searchQuery = s?.toString() ?: ""
-                    refreshList()
-                }
-                override fun afterTextChanged(s: Editable?) {}
-            })
-        }
-        root.addView(searchInput)
-
-        // Sub-navigation tabs: Drive | Recent | Starred | Trash
-        val tabs = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 10, 0, 10)
-        }
-        listOf("drive" to "Drive", "recent" to "Recent", "starred" to "Starred", "trash" to "Trash").forEach { (id, label) ->
-            val b = Button(this).apply {
-                text = label
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener {
-                    currentTab = id
-                    refreshList()
-                }
-            }
-            tabs.addView(b)
-        }
-        root.addView(tabs)
-
-        // Scrollable file list
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-        }
-        listContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        scroll.addView(listContainer)
-        root.addView(scroll)
-
-        // Footer quick actions
-        val footer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 10, 0, 0)
-        }
-        val btnClear = Button(this).apply {
-            text = "Clear Cache"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                app.lruCache.clearAll()
-                Toast.makeText(this@MainActivity, "Local cache cleared (cloud untouched).", Toast.LENGTH_SHORT).show()
-                refreshList()
-            }
-        }
-        val btnSyncNow = Button(this).apply {
-            text = "Sync Now"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                AutoSyncWorker.runOnceNow(this@MainActivity)
-                Toast.makeText(this@MainActivity, "Checking for new photos & files...", Toast.LENGTH_SHORT).show()
-            }
-        }
-        footer.addView(btnClear)
-        footer.addView(btnSyncNow)
-        root.addView(footer)
-
-        setContentView(root)
-        refreshList()
-    }
-
     private fun refreshList() {
-        val count = app.syncDb.countSynced()
-        val bytes = app.syncDb.totalSyncedBytes()
-        val trash = app.syncDb.countTrash()
-        val cache = app.lruCache.usedBytes()
-        statsText.text = "Files: $count (${fmtBytes(bytes)}) · Trash: $trash · Cache: ${fmtBytes(cache)} / ${app.prefs.cacheLimitMB} MB"
+        txtStatFiles.text = app.syncDb.countSynced().toString()
+        txtStatSize.text = fmtBytes(app.syncDb.totalSyncedBytes())
+        txtStatCache.text = fmtBytes(app.lruCache.usedBytes())
+
+        txtSectionTitle.text = when {
+            searchQuery.isNotBlank() -> "Search Results"
+            currentTab == "recent" -> "Recent"
+            currentTab == "starred" -> "Starred"
+            currentTab == "trash" -> "Recycle Bin (${app.syncDb.countTrash()})"
+            else -> "My Drive"
+        }
 
         val items = when (currentTab) {
             "trash" -> app.syncDb.listTrash()
@@ -206,58 +193,53 @@ class MainActivity : AppCompatActivity() {
 
         listContainer.removeAllViews()
         if (items.isEmpty()) {
-            listContainer.addView(
-                TextView(this).apply {
-                    text = when (currentTab) {
-                        "trash" -> "Recycle Bin is empty."
-                        "starred" -> "No starred items yet."
-                        "recent" -> "No recently synced files yet."
-                        else -> "No synced files yet. Tap \"Folders\" to choose folders and enable Auto-Sync."
-                    }
-                    setPadding(8, 36, 8, 36)
+            val empty = TextView(this).apply {
+                text = when (currentTab) {
+                    "trash" -> "Recycle Bin is empty."
+                    "starred" -> "No starred files yet."
+                    "recent" -> "No recently synced files yet."
+                    else -> "No synced files yet.\nTap \"Choose Folders\" and enable Auto-Sync."
                 }
-            )
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ts_muted))
+                textSize = 13.5f
+                setPadding(16, 48, 16, 48)
+                gravity = android.view.Gravity.CENTER
+            }
+            listContainer.addView(empty)
             return
         }
 
+        val inflater = LayoutInflater.from(this)
         for (item in items) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(8, 12, 8, 12)
-            }
-            val label = TextView(this).apply {
-                val starPrefix = if (item.starred) "★ " else ""
-                text = "$starPrefix${item.relativePath}\n${fmtBytes(item.size)}"
-                textSize = 13.5f
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            row.addView(label)
+            val row = inflater.inflate(R.layout.item_file_row, listContainer, false)
+            val fileName = item.relativePath.substringAfterLast('/')
+            val ext = fileName.substringAfterLast('.', "FILE").uppercase().take(4)
+
+            row.findViewById<TextView>(R.id.txtFileExt).text = ext
+            row.findViewById<TextView>(R.id.txtFileName).text = fileName
+            row.findViewById<TextView>(R.id.txtFileMeta).text = "${item.relativePath} · ${fmtBytes(item.size)}"
+
+            val btnPrimary = row.findViewById<TextView>(R.id.btnRowPrimary)
+            val btnDelete = row.findViewById<TextView>(R.id.btnRowDelete)
 
             if (currentTab == "trash") {
-                row.addView(Button(this).apply {
-                    text = "Restore"
-                    setOnClickListener {
-                        app.syncDb.restoreFromTrash(item.relativePath)
-                        refreshList()
-                    }
-                })
+                btnPrimary.text = "Restore"
+                btnPrimary.setOnClickListener {
+                    app.syncDb.restoreFromTrash(item.relativePath)
+                    refreshList()
+                }
+                btnDelete.visibility = View.GONE
             } else {
-                row.addView(Button(this).apply {
-                    text = if (item.starred) "★" else "☆"
-                    setOnClickListener {
-                        app.syncDb.toggleStar(item.relativePath)
-                        refreshList()
-                    }
-                })
-                row.addView(Button(this).apply {
-                    text = "Del"
-                    setOnClickListener {
-                        app.syncDb.moveToTrash(item.relativePath)
-                        Toast.makeText(this@MainActivity, "Moved to Recycle Bin.", Toast.LENGTH_SHORT).show()
-                        refreshList()
-                    }
-                })
+                btnPrimary.text = if (item.starred) "★" else "☆"
+                btnPrimary.setOnClickListener {
+                    app.syncDb.toggleStar(item.relativePath)
+                    refreshList()
+                }
+                btnDelete.setOnClickListener {
+                    app.syncDb.moveToTrash(item.relativePath)
+                    Toast.makeText(this, "Moved to Recycle Bin.", Toast.LENGTH_SHORT).show()
+                    refreshList()
+                }
             }
             listContainer.addView(row)
         }
