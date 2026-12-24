@@ -15,9 +15,15 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.telestore.android.R
 import com.telestore.android.TeleStoreApp
+import com.telestore.android.sync.AuthState
 import com.telestore.android.sync.AutoSyncWorker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Modern, sleek, lightweight TeleStore Android UI (Material 3 Day/Night).
@@ -43,14 +49,30 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         app = application as TeleStoreApp
 
-        // Send straight to Login screen if Telegram credentials haven't been entered yet
-        if (!app.prefs.hasCredentials() && intent.getBooleanExtra("skipLogin", false).not()) {
+        // Send straight to Login screen if Telegram isn't connected yet
+        if (!app.prefs.hasCredentials() && app.tdLib.authState.value !is AuthState.Ready) {
             startActivity(Intent(this, LoginActivity::class.java))
             finish()
             return
         }
 
         setContentView(R.layout.activity_main)
+
+        // Automatically pull existing Windows PC cloud files as soon as TDLib connects!
+        lifecycleScope.launch {
+            app.tdLib.authState.collectLatest { st ->
+                if (st is AuthState.Ready) {
+                    updateHeader()
+                    val imported = withContext(Dispatchers.IO) {
+                        runCatching { app.tdLib.pullCloudIndex() }.getOrDefault(0)
+                    }
+                    if (imported > 0) {
+                        Toast.makeText(this@MainActivity, "Synced $imported file(s) from Telegram Cloud!", Toast.LENGTH_SHORT).show()
+                    }
+                    refreshList()
+                }
+            }
+        }
 
         listContainer = findViewById(R.id.fileListContainer)
         txtStatFiles = findViewById(R.id.txtStatFiles)
@@ -93,12 +115,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnSyncNow).setOnClickListener {
-            if (!app.prefs.hasCredentials()) {
+            if (app.tdLib.authState.value !is AuthState.Ready) {
                 startActivity(Intent(this, LoginActivity::class.java))
                 return@setOnClickListener
             }
-            AutoSyncWorker.runOnceNow(this)
-            Toast.makeText(this, "Scanning for new photos & files…", Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch {
+                Toast.makeText(this@MainActivity, "Syncing cloud index & checking new photos…", Toast.LENGTH_SHORT).show()
+                val imported = withContext(Dispatchers.IO) {
+                    runCatching { app.tdLib.pullCloudIndex() }.getOrDefault(0)
+                }
+                if (app.prefs.autoSyncEnabled) AutoSyncWorker.runOnceNow(this@MainActivity)
+                Toast.makeText(this@MainActivity, "Cloud synced ($imported files).", Toast.LENGTH_SHORT).show()
+                refreshList()
+            }
         }
 
         findViewById<TextView>(R.id.btnClearCache).setOnClickListener {
@@ -147,13 +176,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateHeader() {
-        val hasCreds = app.prefs.hasCredentials()
-        txtAccountStatus.text = if (hasCreds) {
-            if (app.prefs.phoneNumber.isNotEmpty()) "Configured · ${app.prefs.phoneNumber}" else "API key saved"
-        } else {
-            "Not signed in"
+        val ready = app.tdLib.authState.value is AuthState.Ready
+        txtAccountStatus.text = when {
+            ready -> "Connected · ${app.tdLib.currentUserName.ifBlank { app.prefs.phoneNumber }}"
+            app.prefs.hasCredentials() -> "Connecting to Telegram..."
+            else -> "Not signed in"
         }
-        btnAccount.text = if (hasCreds) "Account" else "Login"
+        btnAccount.text = if (ready) "Sign Out" else "Login"
+        btnAccount.setOnClickListener {
+            if (ready) {
+                app.tdLib.logout()
+                startActivity(Intent(this, LoginActivity::class.java))
+                finish()
+            } else {
+                startActivity(Intent(this, LoginActivity::class.java))
+            }
+        }
         txtAutoSyncSub.text = if (app.prefs.autoSyncEnabled) {
             "ON · Duplicate-proof background backup"
         } else {

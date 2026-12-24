@@ -9,6 +9,7 @@ import com.telestore.android.data.SecurePrefs
 import com.telestore.android.data.SmartLruCache
 import com.telestore.android.data.SyncDatabase
 import com.telestore.android.sync.AutoSyncWorker
+import com.telestore.android.sync.TdLibClient
 import com.telestore.android.sync.TelegramGateway
 import java.io.File
 
@@ -20,8 +21,9 @@ class TeleStoreApp : Application() {
         private set
     lateinit var lruCache: SmartLruCache
         private set
+    lateinit var tdLib: TdLibClient
+        private set
 
-    // Plugged in once Telegram MTProto / TDLib credentials are authenticated
     var telegramGateway: TelegramGateway? = null
 
     override fun onCreate() {
@@ -32,11 +34,17 @@ class TeleStoreApp : Application() {
             cacheDir = File(cacheDir, "previews"),
             limitBytes = prefs.cacheLimitMB.toLong() * 1024L * 1024L
         )
+        tdLib = TdLibClient(this, prefs, syncDb)
+        telegramGateway = tdLib
+
+        if (prefs.hasCredentials()) {
+            tdLib.startIfNeeded()
+        }
+
         AppCompatDelegate.setDefaultNightMode(
             if (prefs.darkMode) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
         )
         createNotificationChannel()
-        // Only schedules background WorkManager job if user explicitly turned Auto-Sync ON
         AutoSyncWorker.schedule(this, prefs)
     }
 

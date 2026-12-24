@@ -11,8 +11,12 @@ android {
         applicationId = "com.telestore.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     buildTypes {
@@ -53,4 +57,7 @@ dependencies {
 
     // Lightweight coroutines for smooth non-blocking UI
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    // Real Telegram MTProto engine (prebuilt TDLib AAR + libtdjni.so via JitPack)
+    implementation("com.github.tdlibx:td:1.8.56")
 }
