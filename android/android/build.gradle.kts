@@ -42,6 +42,7 @@ android {
     }
 
     val ciKeystore = System.getenv("KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+    val stableDebugKs = file("telestore-debug.keystore")
     signingConfigs {
         create("release") {
             if (ciKeystore != null) {
@@ -51,11 +52,21 @@ android {
                 keyPassword = System.getenv("KEY_PASSWORD")
             }
         }
+        create("stableDebug") {
+            storeFile = stableDebugKs
+            storePassword = "android"
+            keyAlias = "telestoredebug"
+            keyPassword = "android"
+        }
     }
     buildTypes {
         debug {
-            if (ciKeystore != null) {
-                signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (ciKeystore != null) {
+                signingConfigs.getByName("release")
+            } else if (stableDebugKs.exists()) {
+                signingConfigs.getByName("stableDebug")
+            } else {
+                signingConfigs.getByName("debug")
             }
         }
         release {

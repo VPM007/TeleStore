@@ -700,6 +700,124 @@ class TdLibTelegramClient(
         return if (trimmed.isEmpty()) STORAGE_CHAT_TITLE else "$STORAGE_CHAT_TITLE $trimmed"
     }
 
+    override suspend fun listAllUserChats(query: String): List<TelegramChatSummary> {
+        awaitAuthorized()
+        val ids = LinkedHashSet<Long>()
+        val trimmed = query.trim()
+        if (trimmed.isNotEmpty()) {
+            runCatching { send(TdApi.SearchChatsOnServer(trimmed, CHAT_SEARCH_LIMIT)) }
+                .getOrNull()?.chatIds?.forEach { ids.add(it) }
+            runCatching { send(TdApi.SearchChats(trimmed, CHAT_SEARCH_LIMIT)) }
+                .getOrNull()?.chatIds?.forEach { ids.add(it) }
+        }
+        for (chatList in listOf(TdApi.ChatListMain(), TdApi.ChatListArchive())) {
+            loadEveryChat(chatList)
+            runCatching { send(TdApi.GetChats(chatList, CHAT_LIST_LIMIT)) }
+                .getOrNull()?.chatIds?.forEach { ids.add(it) }
+        }
+        val list = ids.mapNotNull { chatId ->
+            runCatching {
+                val chat = send(TdApi.GetChat(chatId))
+                val kind = when (val t = chat.type) {
+                    is TdApi.ChatTypeSupergroup -> if (t.isChannel) "Channel" else "Group"
+                    is TdApi.ChatTypeBasicGroup -> "Group"
+                    is TdApi.ChatTypePrivate -> "Chat"
+                    else -> "Other"
+                }
+                TelegramChatSummary(chatId = chat.id, title = chat.title, kind = kind)
+            }.getOrNull()
+        }
+        if (trimmed.isEmpty()) return list.sortedBy { it.title.lowercase() }
+        val qLower = trimmed.lowercase()
+        return list
+            .filter { it.title.lowercase().contains(qLower) }
+            .sortedWith(
+                compareBy<TelegramChatSummary>(
+                    { !it.title.lowercase().startsWith(qLower) },
+                    { it.title.lowercase() }
+                )
+            )
+    }
+
+    override suspend fun syncChatMediaToStorage(
+        sourceChatId: Long,
+        targetChatId: Long,
+        maxItems: Int
+    ): Int {
+        awaitAuthorized()
+        val filters = listOf(
+            TdApi.SearchMessagesFilterPhotoAndVideo(),
+            TdApi.SearchMessagesFilterDocument(),
+            TdApi.SearchMessagesFilterAudio()
+        )
+        var synced = 0
+        for (filter in filters) {
+            if (synced >= maxItems) break
+            val res = runCatching {
+                send(
+                    TdApi.SearchChatMessages(
+                        sourceChatId,
+                        null,
+                        "",
+                        null,
+                        0L,
+                        0,
+                        (maxItems - synced).coerceAtMost(100),
+                        filter
+                    )
+                )
+            }.getOrNull() ?: continue
+            val msgIds = res.messages.map { it.id }.toLongArray()
+            if (msgIds.isEmpty()) continue
+            runCatching {
+                send(
+                    TdApi.ForwardMessages(
+                        targetChatId,
+                        null,
+                        sourceChatId,
+                        msgIds,
+                        null,
+                        true,
+                        true
+                    )
+                )
+                synced += msgIds.size
+            }
+        }
+        return synced
+    }
+
+    override suspend fun readWindowsIndexSnapshot(chatId: Long): WindowsIndexSnapshot? {
+        awaitAuthorized()
+        val found = runCatching {
+            send(
+                TdApi.SearchChatMessages(
+                    chatId,
+                    null,
+                    WindowsIndexBridge.INDEX_FILE_NAME,
+                    null,
+                    0L,
+                    0,
+                    5,
+                    TdApi.SearchMessagesFilterDocument()
+                )
+            )
+        }.getOrNull() ?: return null
+        val docMsg = found.messages.firstOrNull { msg ->
+            val doc = (msg.content as? TdApi.MessageDocument)?.document
+            doc?.fileName == WindowsIndexBridge.INDEX_FILE_NAME
+        } ?: return null
+        val file = (docMsg.content as TdApi.MessageDocument).document.document
+        val downloaded = runCatching {
+            send(TdApi.DownloadFile(file.id, 32, 0, 0, true))
+        }.getOrNull() ?: return null
+        val localPath = downloaded.local?.path?.takeIf { it.isNotEmpty() } ?: return null
+        val raw = runCatching { java.io.File(localPath).readText(Charsets.UTF_8) }.getOrNull() ?: return null
+        return WindowsIndexBridge.parse(raw)
+    }
+
+    private suspend fun listStorageChannelsInternal() = Unit
+
     private fun isDriveTitle(title: String): Boolean =
         title == STORAGE_CHAT_TITLE ||
             title.startsWith("$STORAGE_CHAT_TITLE ") ||

@@ -173,4 +173,23 @@ interface TelegramClient {
     suspend fun openChat(chatId: Long)
 
     suspend fun closeChat(chatId: Long)
+
+    /** Lists all user Telegram chats/channels/groups for searchable Other Chats media sync. */
+    suspend fun listAllUserChats(query: String = ""): List<TelegramChatSummary> = emptyList()
+
+    /** Server-side copies media (photos, videos, audio, docs) from another chat to storage chat. */
+    suspend fun syncChatMediaToStorage(
+        sourceChatId: Long,
+        targetChatId: Long,
+        maxItems: Int = 200
+    ): Int = 0
+
+    /** Finds & parses Windows TeleStore's `teledisco-indice.json` inside the given channel. */
+    suspend fun readWindowsIndexSnapshot(chatId: Long): WindowsIndexSnapshot? = null
 }
+
+data class TelegramChatSummary(
+    val chatId: Long,
+    val title: String,
+    val kind: String
+)
