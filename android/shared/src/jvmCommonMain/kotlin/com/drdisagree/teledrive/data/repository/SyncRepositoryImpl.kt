@@ -97,7 +97,7 @@ class SyncRepositoryImpl(
         fileDao.repairBackedUpStates()
         val mainChatId = activeChannel.id()
         return runSync(incremental = fileDao.fileCount(mainChatId) > 0).also {
-            importWindowsFolders(mainChatId)
+            if (mainChatId != null) importWindowsFolders(mainChatId)
             // Also keep other enabled Telegram disks in sync.
             val prefs = settingsRepository.preferences.first()
             prefs.extraActiveChats.filter { it != prefs.storageChatId }.forEach { extra ->
