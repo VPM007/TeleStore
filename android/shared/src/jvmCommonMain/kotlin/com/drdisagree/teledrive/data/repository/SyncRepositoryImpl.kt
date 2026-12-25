@@ -88,10 +88,14 @@ class SyncRepositoryImpl(
     private var lastFullSyncAt = 0L
 
     override suspend fun fullResync(): AppResult<SyncStats> =
-        runSync(incremental = false)
+        runSync(incremental = false).also {
+            activeChannel.id()?.let { chatId -> importWindowsFolders(chatId) }
+        }
 
     override suspend fun incrementalSync(): AppResult<SyncStats> =
-        runSync(incremental = true)
+        runSync(incremental = true).also {
+            activeChannel.id()?.let { chatId -> importWindowsFolders(chatId) }
+        }
 
     override suspend fun syncOnStart(): AppResult<SyncStats> {
         fileDao.repairBackedUpStates()
@@ -110,9 +114,9 @@ class SyncRepositoryImpl(
     }
 
     /**
-     * Imports folder structure from Windows TeleStore's `teledisco-indice.json`
-     * so folders like `photo_backup`, `Telegram`, `Saved Messages`, etc. appear
-     * inside Android's Files tab matching Windows.
+     * Imports folder structure AND organizes every matching file into its exact
+     * Windows TeleStore folder (from `teledisco-indice.json`) so Android's Files
+     * screen mirrors Windows instead of showing raw unorganized files.
      */
     private suspend fun importWindowsFolders(chatId: Long) {
         if (chatId == 0L) return
@@ -127,13 +131,54 @@ class SyncRepositoryImpl(
                 val cleanParent = entry.parent.trim('/').trim()
                 if (cleanParent.isNotEmpty()) allPaths.add(cleanParent)
             }
+            val folderIdMap = HashMap<String, String>()
             for (folderPath in allPaths) {
                 runCatching {
-                    folderPathResolver.resolveOrCreate(folderPath, chatId = chatId)
+                    val fId = folderPathResolver.resolveOrCreate(folderPath, chatId = chatId)
+                    if (fId != null) folderIdMap[folderPath] = fId
                 }
             }
-            if (allPaths.isNotEmpty()) {
-                SafeLog.d(TAG, "Imported ${allPaths.size} folder(s) from Windows teledisco-indice.json")
+
+            // Assign every existing TDLib file inside this chat to its matching Windows folder!
+            val liveFiles = fileDao.liveFilesInChat(chatId)
+            val byServerMsgId = HashMap<Long, MutableList<FileEntity>>()
+            val byNameAndSize = HashMap<String, MutableList<FileEntity>>()
+            for (f in liveFiles) {
+                val mid = f.messageId
+                if (mid != null) {
+                    byServerMsgId.getOrPut(mid) { mutableListOf() }.add(f)
+                    byServerMsgId.getOrPut(mid shr 20) { mutableListOf() }.add(f)
+                }
+                byNameAndSize.getOrPut("${f.name.lowercase()}:${f.sizeBytes}") { mutableListOf() }.add(f)
+            }
+
+            val movesByFolder = HashMap<String, MutableList<String>>()
+            var assigned = 0
+            for (entry in snapshot.files) {
+                val cleanParent = entry.parent.trim('/').trim()
+                val targetFolderId = folderIdMap[cleanParent] ?: continue
+                val matched = mutableListOf<FileEntity>()
+                for (part in entry.parts) {
+                    byServerMsgId[part.msgId]?.let { matched.addAll(it) }
+                }
+                if (matched.isEmpty()) {
+                    byNameAndSize["${entry.name.lowercase()}:${entry.size}"]?.let { matched.addAll(it) }
+                }
+                for (entity in matched.distinctBy { it.id }) {
+                    if (entity.folderId != targetFolderId) {
+                        movesByFolder.getOrPut(targetFolderId) { mutableListOf() }.add(entity.id)
+                        assigned++
+                    }
+                }
+            }
+            val now = System.currentTimeMillis()
+            for ((targetFolderId, ids) in movesByFolder) {
+                ids.chunked(200).forEach { batch ->
+                    runCatching { fileDao.move(batch, targetFolderId, now) }
+                }
+            }
+            if (allPaths.isNotEmpty() || assigned > 0) {
+                SafeLog.d(TAG, "Windows sync: ${allPaths.size} folder(s) ensured, $assigned file(s) organized into folders.")
             }
         }
     }

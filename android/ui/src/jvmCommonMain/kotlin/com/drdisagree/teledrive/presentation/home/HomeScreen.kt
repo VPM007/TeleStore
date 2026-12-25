@@ -575,7 +575,14 @@ private fun CollectionLinks(
     onOpenGoogleDrive: () -> Unit
 ) {
     GroupedList(horizontalPadding = 0.dp) {
-        // Google Drive link removed per TeleStore configuration (Telegram only)
+        add {
+            CollectionRow(
+                icon = Icons.Filled.Cloud,
+                title = "Sync Telegram Chats",
+                subtitle = "Browse & import media from other channels or chats",
+                onClick = onOpenGoogleDrive
+            )
+        }
         CollectionType.entries.forEach { collection ->
             val visible = when (collection) {
                 CollectionType.ARCHIVED -> showArchived

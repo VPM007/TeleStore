@@ -589,4 +589,10 @@ interface FileDao {
            WHERE folderId IS :folderId AND trashedAt IS NULL AND id != :excludeId"""
     )
     suspend fun namesInFolderExcluding(folderId: String?, excludeId: String): List<String>
+
+    @Query(
+        """SELECT * FROM files
+           WHERE chatId = :chatId AND messageId IS NOT NULL AND trashedAt IS NULL"""
+    )
+    suspend fun liveFilesInChat(chatId: Long): List<FileEntity>
 }
