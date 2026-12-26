@@ -58,6 +58,7 @@ interface FolderDao {
                       AND (:showArchived = 1 OR child.isArchived = 0)) AS folderCount
              FROM folders
             WHERE parentId IS :parentId AND chatId IS :chatId AND trashedAt IS NULL
+              AND LOWER(folders.name) != 'private vault'
               AND (:showHidden = 1 OR isHidden = 0)
               AND (:showArchived = 1 OR isArchived = 0)
             ORDER BY name COLLATE NOCASE ASC"""
@@ -83,6 +84,7 @@ interface FolderDao {
                       AND (:showArchived = 1 OR child.isArchived = 0)) AS folderCount
              FROM folders
             WHERE chatId IS :chatId AND trashedAt IS NULL
+              AND LOWER(folders.name) != 'private vault'
               AND name LIKE :pattern ESCAPE '\'
               AND (:showHidden = 1 OR isHidden = 0)
               AND (:showArchived = 1 OR isArchived = 0)

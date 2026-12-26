@@ -448,9 +448,11 @@ class ApiServer {
       res.writeHead(status, headers);
       if (req.method === 'HEAD' || size === 0) return res.end();
       let aborted = false;
-      const isAborted = () => aborted || res.destroyed || res.writableEnded;
-      req.on('close', () => { aborted = true; });
-      res.on('close', () => { aborted = true; });
+      const isAborted = () => aborted || res.destroyed;
+      // Do NOT listen to req.on('close') — in Node 18+/26 it fires immediately on GET before streaming starts!
+      res.on('close', () => {
+        if (!res.writableEnded) aborted = true;
+      });
       const part = { msgId, size, chat: chatRef, ...(thumb ? { thumb } : {}) };
       try {
         for await (const buf of this.state.tg.readPlainRange(part, start, end, isAborted, true)) {
@@ -596,21 +598,24 @@ class ApiServer {
     // Filesystem Listing / Search / Recent / Starred
     if (p === '/api/list' && req.method === 'GET') {
       const dir = norm(urlObj.searchParams.get('path') || '/');
-      if (isPrivateVaultPath(dir)) {
+      const isVault = isPrivateVaultPath(dir);
+      if (isVault) {
         const hasPass = !!(this.state.index.meta.privateVault && this.state.index.meta.privateVault.hash);
         if (!this.isVaultUnlocked()) {
           return this._sendJson(res, 423, { ok: false, locked: true, exists: hasPass, error: hasPass ? 'Private Vault is locked.' : 'Set a password for Private Vault.' });
         }
         this.touchVault();
       }
-      const rawItems = this.state.index.list(dir);
-      if (this.state.tg && this.state.tg.peer) {
-        this.state.tg.prefetchMessages(rawItems.filter((n) => n.type === 'file')).catch(() => {});
+      // Strictly NEVER expose Private Vault inside My Drive (even if unlocked in this session)!
+      const rawItems = this.state.index.list(dir, { includePrivate: isVault });
+      if (this.state.tg && this.state.tg.peer && this.state.transfers.size === 0) {
+        this.state.tg.prefetchMessages(rawItems.filter((n) => n.type === 'file').slice(0, 40)).catch(() => {});
       }
+      const sizesMap = this.state.index.folderSizes({ includePrivate: isVault });
       const items = rawItems.map((n) => ({
         ...n,
         name: baseOf(n.path),
-        size: n.type === 'dir' ? this.state.index.folderSize(n.path) : n.size,
+        size: n.type === 'dir' ? (sizesMap.get(n.path) || 0) : n.size,
         category: n.type === 'file' ? detectCategory(baseOf(n.path)) : 'folder',
       }));
       return this._sendJson(res, 200, { ok: true, path: dir, items, stats: this.state.index.stats() });
@@ -619,14 +624,16 @@ class ApiServer {
       const q = urlObj.searchParams.get('q') || '';
       const category = urlObj.searchParams.get('category') || 'all';
       const starredOnly = urlObj.searchParams.get('starred') === '1';
-      const items = this.state.index.search(q, { category, starredOnly })
-        .filter((n) => !isPrivateVaultPath(n.path) || this.isVaultUnlocked())
+      // NEVER leak Private Vault items into public Search or Starred!
+      const sizesMap = this.state.index.folderSizes({ includePrivate: false });
+      const items = this.state.index.search(q, { category, starredOnly, includePrivate: false })
+        .filter((n) => !isPrivateVaultPath(n.path))
         .map((n) => ({
-        ...n,
-        name: baseOf(n.path),
-        size: n.type === 'dir' ? this.state.index.folderSize(n.path) : n.size,
-        category: n.type === 'file' ? detectCategory(baseOf(n.path)) : 'folder',
-      }));
+          ...n,
+          name: baseOf(n.path),
+          size: n.type === 'dir' ? (sizesMap.get(n.path) || 0) : n.size,
+          category: n.type === 'file' ? detectCategory(baseOf(n.path)) : 'folder',
+        }));
       return this._sendJson(res, 200, { ok: true, items });
     }
     if (p === '/api/recent' && req.method === 'GET') {

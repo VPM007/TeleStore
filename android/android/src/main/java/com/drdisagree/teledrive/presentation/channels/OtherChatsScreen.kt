@@ -92,6 +92,7 @@ fun OtherChatsScreen(
     var streamItems by remember { mutableStateOf<List<TelegramStreamItem>>(emptyList()) }
     var streamLoading by remember { mutableStateOf(false) }
     var openingItemId by remember { mutableStateOf<Long?>(null) }
+    var activeStreamPlayer by remember { mutableStateOf<TelegramStreamItem?>(null) }
     var previewBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var previewTitle by remember { mutableStateOf("") }
 
@@ -247,6 +248,15 @@ fun OtherChatsScreen(
                                     Button(
                                         enabled = openingItemId == null,
                                         onClick = {
+                                            val isMediaStream = item.kind == "video" || item.kind == "audio" ||
+                                                item.mimeType.startsWith("video/") || item.mimeType.startsWith("audio/") ||
+                                                Regex("\\.(mp4|webm|mov|mkv|avi|m4v|ts|mp3|m4a|flac|wav|ogg|opus)$", RegexOption.IGNORE_CASE).containsMatchIn(item.name)
+                                            if (isMediaStream) {
+                                                // Stream IMMEDIATELY inside TeleStore via Media3 ExoPlayer (NO external VLC/Files chooser!)
+                                                activeStreamPlayer = item
+                                                statusMessage = null
+                                                return@Button
+                                            }
                                             openingItemId = item.messageId
                                             statusMessage = "Loading \"${item.name}\" (incognito)…"
                                             scope.launch {
@@ -254,7 +264,7 @@ fun OtherChatsScreen(
                                                     val path = telegramClient.downloadStreamTempFile(item.tdFileId)
                                                     if (path == null) {
                                                         statusMessage = "Could not load \"${item.name}\"."
-                                                    } else if (item.kind == "photo") {
+                                                    } else if (item.kind == "photo" || item.mimeType.startsWith("image/")) {
                                                         val bmp = withContext(Dispatchers.IO) {
                                                             BitmapFactory.decodeFile(path)
                                                         }
@@ -266,7 +276,6 @@ fun OtherChatsScreen(
                                                             statusMessage = "Could not decode image."
                                                         }
                                                     } else {
-                                                        // Copy to incognito cache dir & open in VLC / system player via FileProvider
                                                         val safeFile = withContext(Dispatchers.IO) {
                                                             incognitoDir.mkdirs()
                                                             val dst = File(incognitoDir, item.name.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
@@ -283,10 +292,10 @@ fun OtherChatsScreen(
                                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                                         }
                                                         runCatching {
-                                                            context.startActivity(Intent.createChooser(intent, "Open with"))
+                                                            context.startActivity(Intent.createChooser(intent, "Open document"))
                                                             statusMessage = null
                                                         }.onFailure {
-                                                            statusMessage = "No compatible player installed for ${item.mimeType}."
+                                                            statusMessage = "No compatible viewer installed for ${item.mimeType}."
                                                         }
                                                     }
                                                 } catch (e: Throwable) {
@@ -439,6 +448,20 @@ fun OtherChatsScreen(
                 }
             }
         }
+    }
+
+    // Inline in-app progressive video/audio stream player (NO external VLC/Files chooser!)
+    activeStreamPlayer?.let { item ->
+        InAppStreamPlayerDialog(
+            title = item.name,
+            subtitle = "In-App Direct Stream · 0 GB stored",
+            mimeType = item.mimeType,
+            telegramClient = telegramClient,
+            tdFileId = item.tdFileId,
+            sizeBytes = item.sizeBytes,
+            wipeOnClose = true,
+            onDismiss = { activeStreamPlayer = null }
+        )
     }
 
     // Inline full-size incognito photo viewer dialog

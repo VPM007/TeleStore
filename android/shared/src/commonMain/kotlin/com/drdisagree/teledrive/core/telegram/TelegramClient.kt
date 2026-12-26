@@ -192,6 +192,9 @@ interface TelegramClient {
 
     /** Downloads one media item to TDLib temp cache for incognito viewing (zero DB/cloud trace). */
     suspend fun downloadStreamTempFile(tdFileId: Int): String? = null
+
+    /** Cancels and wipes a temporary incognito stream file from TDLib local cache. */
+    suspend fun deleteStreamTempFile(tdFileId: Int) = Unit
 }
 
 data class TelegramChatSummary(

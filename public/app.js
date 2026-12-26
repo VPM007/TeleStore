@@ -410,10 +410,12 @@
   }
 
   const PHOTOS_PAGE_SIZE = 36;
+  const LIST_PAGE_SIZE = 150;
   state.filesReqId = 0;
   state.photosOffset = 0;
   state.photosTotal = 0;
   state.photosHasMore = false;
+  state.listRenderLimit = LIST_PAGE_SIZE;
 
   function renderFileList() {
     // Abort any still-downloading thumbnails before re-rendering
@@ -428,15 +430,17 @@
     renderBreadcrumbs();
 
     const isPhotosView = state.fileView === 'photos' && !state.search.trim();
-    const items = sortFileItems(state.currentItems || []);
-    const fCount = items.filter((i) => i.type === 'file').length;
-    const dCount = items.filter((i) => i.type === 'dir').length;
+    const allSortedItems = sortFileItems(state.currentItems || []);
+    const items = isPhotosView ? allSortedItems : allSortedItems.slice(0, state.listRenderLimit || LIST_PAGE_SIZE);
+    const hasMoreLocal = !isPhotosView && allSortedItems.length > items.length;
+    const fCount = allSortedItems.filter((i) => i.type === 'file').length;
+    const dCount = allSortedItems.filter((i) => i.type === 'dir').length;
     if ($('folderCountBadge')) {
       $('folderCountBadge').textContent = isPhotosView
-        ? `Showing ${items.length} of ${state.photosTotal || items.length} photo${(state.photosTotal || items.length) === 1 ? '' : 's'}`
+        ? `Showing ${allSortedItems.length} of ${state.photosTotal || allSortedItems.length} photo${(state.photosTotal || allSortedItems.length) === 1 ? '' : 's'}`
         : `${fCount} file${fCount === 1 ? '' : 's'}${dCount ? ` · ${dCount} folder${dCount === 1 ? '' : 's'}` : ''}`;
     }
-    state.photoList = items.filter((i) => i.type === 'file' && IMG_RE.test(i.name || '')).map((i) => i.path);
+    state.photoList = allSortedItems.filter((i) => i.type === 'file' && IMG_RE.test(i.name || '')).map((i) => i.path);
     if (!items.length) {
       const emptyMsg = state.fileView === 'trash'
         ? 'Recycle Bin is empty.'
@@ -532,6 +536,9 @@
     if (isPhotosView && state.photosHasMore) {
       const rem = Math.max(0, state.photosTotal - items.length);
       html += `<div style="text-align:center;padding:14px"><button class="prim sm" id="btLoadMorePhotos">Load ${Math.min(PHOTOS_PAGE_SIZE, rem)} more photos (${rem} remaining)</button></div>`;
+    } else if (hasMoreLocal) {
+      const rem = allSortedItems.length - items.length;
+      html += `<div style="text-align:center;padding:14px"><button class="sec sm" id="btShowMoreItems">Show ${Math.min(LIST_PAGE_SIZE, rem)} more items (${rem} remaining)</button></div>`;
     }
 
     $('fileList').innerHTML = html;
@@ -542,13 +549,22 @@
         loadFiles({ appendPhotos: true });
       });
     }
+    if ($('btShowMoreItems')) {
+      $('btShowMoreItems').addEventListener('click', () => {
+        state.listRenderLimit = (state.listRenderLimit || LIST_PAGE_SIZE) + LIST_PAGE_SIZE;
+        renderFileList();
+      });
+    }
     bindFileRowEvents();
     if (state.viewMode === 'grid') enqueueThumbs($('fileList'));
   }
 
   async function loadFiles({ appendPhotos = false } = {}) {
     const myReq = ++state.filesReqId;
-    if (!appendPhotos) cancelThumbQueue($('fileList'));
+    if (!appendPhotos) {
+      cancelThumbQueue($('fileList'));
+      state.listRenderLimit = LIST_PAGE_SIZE;
+    }
     try {
       const q = state.search.trim();
       const isPhotosView = state.fileView === 'photos' && !q;
@@ -570,7 +586,7 @@
         state.currentItems = [];
         state.photosHasMore = false;
         $('fileList').innerHTML = '<p class="vazio">Locked — enter password to continue…</p>';
-        if ($('folderCountBadge')) $('folderCountBadge').textContent = '';
+        if ($('folderCountBadge')) $('folderCountBadge').textContent = '0 files · 0 B';
         try {
           data = await api(`/api/list?path=${encodeURIComponent(vPath)}`);
         } catch (err) {
@@ -914,17 +930,22 @@
           const url = b.dataset.playUrl;
           const name = b.dataset.playName;
           const mime = b.dataset.playMime || '';
+          const isVideo = mime.startsWith('video/') || /\.(mp4|webm|mov|mkv|avi|m4v|ts)$/i.test(name);
+          const isImage = mime.startsWith('image/') || /\.(jpe?g|png|gif|webp|bmp|avif)$/i.test(name);
+          const isAudio = mime.startsWith('audio/') || /\.(mp3|m4a|flac|wav|ogg|opus)$/i.test(name);
           $('previewTitle').textContent = `${name} (Direct Stream · 0 GB stored)`;
           $('previewDownload').href = url;
           $('btCastVideo').classList.add('oculto');
           if ($('btOpenVlc')) $('btOpenVlc').classList.add('oculto');
           if ($('btExtractPc')) $('btExtractPc').classList.add('oculto');
           if ($('btExtractCloud')) $('btExtractCloud').classList.add('oculto');
-          if (mime.startsWith('image/')) {
+          if (isImage) {
             $('previewBody').innerHTML = `<img src="${url}" alt="${esc(name)}" />`;
-          } else if (mime.startsWith('video/')) {
-            $('previewBody').innerHTML = `<video src="${url}" controls autoplay preload="auto"></video>`;
-          } else if (mime.startsWith('audio/')) {
+          } else if (isVideo) {
+            $('previewBody').innerHTML = `<div class="preview-stage"><video id="chatStreamVideo" src="${url}" controls autoplay playsinline preload="metadata"></video></div><p class="dica oculto" id="chatStreamErr" style="color:#f59e0b;margin-top:8px">This video format/codec could not play natively in WebView2. Click VLC to play it seamlessly (0 GB stored).</p>`;
+            const vEl = $('chatStreamVideo');
+            if (vEl) vEl.addEventListener('error', () => $('chatStreamErr')?.classList.remove('oculto'));
+          } else if (isAudio) {
             $('previewBody').innerHTML = `<audio src="${url}" controls autoplay></audio>`;
           } else {
             $('previewBody').innerHTML = `<div style="text-align:center"><p class="vazio">Stream ready — click Download to save locally.</p></div>`;
@@ -1131,8 +1152,10 @@
     });
   }
 
-  // v2.9.0: Hidden Protected Folder access (Options button OR 5x click on version label) + Password Reset
+  // v2.9.3: Hidden Protected Folder access — ALWAYS locks first so password is always required!
   const openHiddenVault = async () => {
+    await api('/api/vault-folder/lock', { method: 'POST' }).catch(() => {});
+    state.currentItems = [];
     state.fileView = 'vault';
     state.currentPath = '/Private Vault';
     document.querySelectorAll('#fileSubtabs .side-item').forEach((t) => t.classList.remove('ativo'));

@@ -968,6 +968,11 @@ class TdLibTelegramClient(
         return downloaded.local?.path?.takeIf { it.isNotEmpty() && java.io.File(it).exists() }
     }
 
+    override suspend fun deleteStreamTempFile(tdFileId: Int) {
+        runCatching { send(TdApi.CancelDownloadFile(tdFileId, false)) }
+        runCatching { send(TdApi.DeleteFile(tdFileId)) }
+    }
+
     private suspend fun listStorageChannelsInternal() = Unit
 
     private fun isDriveTitle(title: String): Boolean =

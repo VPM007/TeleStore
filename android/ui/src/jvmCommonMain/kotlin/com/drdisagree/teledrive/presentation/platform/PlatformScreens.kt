@@ -19,6 +19,10 @@ interface PlatformScreens {
     /** Teldra: Google Drive (navegar, tocar, abrir e editar). */
     @Composable
     fun GoogleDrive(onBack: () -> Unit)
+
+    /** TeleStore: password-protected Private Vault synced with Windows. */
+    @Composable
+    fun PrivateVault(onBack: () -> Unit) {}
 }
 
 val LocalPlatformScreens = staticCompositionLocalOf<PlatformScreens> {

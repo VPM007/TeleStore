@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.settings
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -9,8 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Autorenew
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Coffee
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.LoadingIndicator
@@ -18,13 +18,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.drdisagree.teledrive.presentation.platform.LocalPlatformScreens
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.about_auto_check
 import com.drdisagree.teledrive.resources.update_auto_download
@@ -48,13 +55,18 @@ import com.drdisagree.teledrive.presentation.platform.LocalAppIcon
 import com.drdisagree.teledrive.presentation.platform.LocalAppVersion
 import com.drdisagree.teledrive.presentation.platform.LocalUrlOpener
 import com.drdisagree.teledrive.presentation.components.UpdateDialog
+import org.jetbrains.compose.resources.stringResource
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AboutSection(state: SettingsUiState, viewModel: SettingsViewModel) {
     val urlOpener = LocalUrlOpener.current
+    val platformScreens = LocalPlatformScreens.current
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val checking = updateState is UpdateState.Checking
+    var showPrivateVault by remember { mutableStateOf(false) }
+    var versionTapCount by remember { mutableIntStateOf(0) }
+    var lastTapMs by remember { mutableLongStateOf(0L) }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -77,7 +89,16 @@ fun AboutSection(state: SettingsUiState, viewModel: SettingsViewModel) {
         Text(
             text = stringResource(Res.string.about_version, LocalAppVersion.current),
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.primary
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.clickable {
+                val now = System.currentTimeMillis()
+                versionTapCount = if (now - lastTapMs <= 1800L) versionTapCount + 1 else 1
+                lastTapMs = now
+                if (versionTapCount >= 5) {
+                    versionTapCount = 0
+                    showPrivateVault = true
+                }
+            }
         )
         Text(
             text = stringResource(Res.string.about_tagline),
@@ -140,6 +161,26 @@ fun AboutSection(state: SettingsUiState, viewModel: SettingsViewModel) {
     }
 
     // Source code and Donate project links removed per TeleStore configuration
+    Spacer(Modifier.height(12.dp))
+    SettingsGroup {
+        add {
+            SettingsClickRow(
+                title = "Protected Folder",
+                icon = Icons.Filled.Lock,
+                subtitle = "Locked with your synced Windows password",
+                onClick = { showPrivateVault = true }
+            )
+        }
+    }
+
+    if (showPrivateVault) {
+        Dialog(
+            onDismissRequest = { showPrivateVault = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+        ) {
+            platformScreens.PrivateVault(onBack = { showPrivateVault = false })
+        }
+    }
 
     (updateState as? UpdateState.Available)?.let { available ->
         UpdateDialog(

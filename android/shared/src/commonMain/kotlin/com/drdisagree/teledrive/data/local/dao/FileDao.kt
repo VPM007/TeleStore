@@ -148,7 +148,7 @@ interface FileDao {
     )
     suspend fun folderOwners(): List<FolderOwner>
 
-    @Query("SELECT COUNT(*) FROM files WHERE trashedAt IS NULL AND chatId IS :chatId")
+    @Query("SELECT COUNT(*) FROM files WHERE trashedAt IS NULL AND isHidden = 0 AND chatId IS :chatId")
     suspend fun fileCount(chatId: Long?): Int
 
     @Query("DELETE FROM files WHERE chatId = :chatId AND localPath IS NULL")
@@ -203,7 +203,7 @@ interface FileDao {
                            THEN sizeBytes END
                   ), 0) AS offlineBytes
            FROM files
-           WHERE trashedAt IS NULL AND chatId IS :chatId"""
+           WHERE trashedAt IS NULL AND isHidden = 0 AND chatId IS :chatId"""
     )
     fun observeHomeAggregates(chatId: Long?): Flow<HomeAggregates>
 
@@ -233,9 +233,24 @@ interface FileDao {
                            THEN sizeBytes END
                   ), 0) AS offlineBytes
            FROM files
-           WHERE trashedAt IS NULL AND chatId IN (:chatIds)"""
+           WHERE trashedAt IS NULL AND isHidden = 0 AND chatId IN (:chatIds)"""
     )
     fun observeHomeAggregatesIn(chatIds: List<Long>): Flow<HomeAggregates>
+
+    /** All non-trashed files inside /Private Vault (and subfolders), strictly for the locked Vault viewer. */
+    @Query(
+        """WITH RECURSIVE vault_folders(id) AS (
+               SELECT id FROM folders WHERE LOWER(name) = 'private vault' AND chatId IS :chatId
+               UNION
+               SELECT folders.id FROM folders
+               JOIN vault_folders ON folders.parentId = vault_folders.id
+           )
+           SELECT * FROM files
+            WHERE trashedAt IS NULL AND chatId IS :chatId
+              AND folderId IN (SELECT id FROM vault_folders)
+            ORDER BY modifiedAt DESC"""
+    )
+    fun observePrivateVaultFiles(chatId: Long?): Flow<List<FileEntity>>
 
     @Query("UPDATE files SET name = :name, modifiedAt = :modifiedAt WHERE id = :id")
     suspend fun rename(id: String, name: String, modifiedAt: Long)

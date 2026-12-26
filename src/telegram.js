@@ -602,7 +602,8 @@ const sendPart = (idx, bytes, total) => {
     const ck = (ref ? `${ref.type}${ref.id || ''}` : 'main') + ':' + msgId;
     const cached = this._msgCache.get(ck);
     if (!fresh && cached && Date.now() - cached.at < 30 * 60 * 1000) return cached.msg;
-    const [msg] = await this.client.getMessages(this._peerFor(ref), { ids: [msgId] });
+    const peer = ref && ref.type === 'self' ? 'me' : this._peerFor(ref);
+    const [msg] = await this.client.getMessages(peer, { ids: [msgId] });
     if (!msg || !msg.media || !(msg.media.document || msg.media.photo)) {
       const err = new Error(`Message ${msgId} not found on Telegram.`);
       err.code = 'ENOENT';
@@ -1056,7 +1057,7 @@ const sendPart = (idx, bytes, total) => {
 
   // ---------- Direct Zero-Storage Telegram Chat Preview (0 GB added to Cloud!) ----------
   async previewChatMedia(chatRef, limit = 100) {
-    const peer = this._peerFor(chatRef);
+    const peer = chatRef && chatRef.type === 'self' ? 'me' : this._peerFor(chatRef);
     const filters = [
       { filter: new Api.InputMessagesFilterPhotoVideo(), kind: 'media', ext: '.mp4' },
       { filter: new Api.InputMessagesFilterDocument(), kind: 'document', ext: '' },
@@ -1098,9 +1099,9 @@ const sendPart = (idx, bytes, total) => {
           name = (fnAttr && fnAttr.fileName) || `file_${msg.id}${fallbackExt}`;
           size = Number(doc.size) || 0;
           mime = doc.mimeType || 'application/octet-stream';
-          if (mime.startsWith('video/')) mediaKind = 'video';
-          else if (mime.startsWith('image/')) mediaKind = 'photo';
-          else if (mime.startsWith('audio/')) mediaKind = 'audio';
+          if (mime.startsWith('video/') || /\.(mp4|webm|mov|mkv|avi|m4v|ts)$/i.test(name)) mediaKind = 'video';
+          else if (mime.startsWith('image/') || /\.(jpe?g|png|gif|webp|bmp|avif)$/i.test(name)) mediaKind = 'photo';
+          else if (mime.startsWith('audio/') || /\.(mp3|m4a|flac|wav|ogg|opus)$/i.test(name)) mediaKind = 'audio';
         } else {
           continue;
         }

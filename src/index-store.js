@@ -77,6 +77,12 @@ class IndexStore {
     this.rev = 0;
     this.onChange = () => {};
     this._saveTimer = null;
+    this._saving = false;
+    this._saveDirty = false;
+    this._statsCache = null;
+    this._statsRev = -1;
+    this._folderSizesCache = null;
+    this._folderSizesRev = -1;
     this._reset();
   }
 
@@ -143,6 +149,7 @@ class IndexStore {
   saveNow() {
     clearTimeout(this._saveTimer);
     this._saveTimer = null;
+    this._saveDirty = false;
     const txt = JSON.stringify(this.toJSON());
     atomicWriteSync(this.filePath, txt);
     try {
@@ -150,14 +157,42 @@ class IndexStore {
     } catch {}
   }
 
+  /** Non-blocking async disk save so large indexes (10k+ files) NEVER freeze the UI/event loop! */
+  async _saveAsync() {
+    if (this._saving) {
+      this._saveDirty = true;
+      return;
+    }
+    this._saving = true;
+    this._saveDirty = false;
+    try {
+      const txt = JSON.stringify(this.toJSON());
+      const tmp = `${this.filePath}.tmp.${process.pid}`;
+      await fs.promises.writeFile(tmp, txt, 'utf8');
+      await fs.promises.rename(tmp, this.filePath);
+      try {
+        const tmpBak = `${this.filePath}.bak.tmp.${process.pid}`;
+        await fs.promises.writeFile(tmpBak, txt, 'utf8');
+        await fs.promises.rename(tmpBak, this.filePath + '.bak');
+      } catch {}
+    } catch {} finally {
+      this._saving = false;
+      if (this._saveDirty) {
+        this._saveDirty = false;
+        this._saveAsync().catch(() => {});
+      }
+    }
+  }
+
   changed() {
     this.rev++;
+    this._statsRev = -1;
+    this._folderSizesRev = -1;
     clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => {
-      try {
-        this.saveNow();
-      } catch {}
-    }, 300);
+      this._saveTimer = null;
+      this._saveAsync().catch(() => {});
+    }, 1500);
     if (this._saveTimer.unref) this._saveTimer.unref();
     try {
       this.onChange();
@@ -168,12 +203,14 @@ class IndexStore {
     return this.nodes.get(norm(p)) || null;
   }
 
-  list(dirPath) {
+  list(dirPath, { includePrivate = false } = {}) {
     const dir = norm(dirPath);
     const prefix = dir === '/' ? '/' : dir + '/';
+    const allowPrivate = includePrivate || isPrivateVaultPath(dir);
     const out = [];
     for (const node of this.nodes.values()) {
       if (node.path === dir || node.trashedAt) continue;
+      if (!allowPrivate && isPrivateVaultPath(node.path)) continue; // Zero Private Vault leaks!
       if (!node.path.startsWith(prefix)) continue;
       const rest = node.path.slice(prefix.length);
       if (!rest.includes('/')) out.push(node);
@@ -185,11 +222,12 @@ class IndexStore {
     return out;
   }
 
-  search(query, { category, starredOnly, limit = 200 } = {}) {
+  search(query, { category, starredOnly, limit = 200, includePrivate = false } = {}) {
     const q = String(query || '').trim().toLowerCase();
     const out = [];
     for (const node of this.nodes.values()) {
       if (node.path === '/' || node.trashedAt) continue;
+      if (!includePrivate && isPrivateVaultPath(node.path)) continue; // Zero Private Vault leaks!
       if (starredOnly && !node.starred) continue;
       if (category && category !== 'all') {
         if (node.type === 'dir') continue;
@@ -284,7 +322,9 @@ class IndexStore {
     if (isPrivateVaultPath(nodePath)) return; // Never record Private Vault items in Recent!
     const node = this.get(nodePath);
     if (!node || node.type !== 'file') return;
-    node.lastAccessed = Date.now();
+    const now = Date.now();
+    if (node.lastAccessed && now - node.lastAccessed < 15000) return; // Avoid rewrite churn
+    node.lastAccessed = now;
     this.changed();
   }
 
@@ -302,16 +342,35 @@ class IndexStore {
     return out;
   }
 
-  /** Total recursive byte size of all non-trashed files inside a folder. */
-  folderSize(dirPath) {
-    const dir = norm(dirPath);
-    const prefix = dir === '/' ? '/' : dir + '/';
-    let total = 0;
+  /** Single-pass cached folder byte-size map (excludes Private Vault on public views!). */
+  folderSizes({ includePrivate = false } = {}) {
+    if (!includePrivate && this._folderSizesRev === this.rev && this._folderSizesCache) {
+      return this._folderSizesCache;
+    }
+    const map = new Map();
     for (const node of this.nodes.values()) {
       if (node.type !== 'file' || node.trashedAt) continue;
-      if (node.path.startsWith(prefix)) total += Number(node.size) || 0;
+      if (!includePrivate && isPrivateVaultPath(node.path)) continue;
+      const sz = Number(node.size) || 0;
+      let cur = parentOf(node.path);
+      while (cur && cur !== '/') {
+        map.set(cur, (map.get(cur) || 0) + sz);
+        cur = parentOf(cur);
+      }
+      map.set('/', (map.get('/') || 0) + sz);
     }
-    return total;
+    if (!includePrivate) {
+      this._folderSizesCache = map;
+      this._folderSizesRev = this.rev;
+    }
+    return map;
+  }
+
+  /** Total recursive byte size of all non-trashed files inside a folder. */
+  folderSize(dirPath, { includePrivate = false } = {}) {
+    const dir = norm(dirPath);
+    if (!includePrivate && isPrivateVaultPath(dir)) return 0; // Always report 0 B externally!
+    return this.folderSizes({ includePrivate: includePrivate || isPrivateVaultPath(dir) }).get(dir) || 0;
   }
 
   /** Soft delete: move file or folder to Recycle Bin (keeps files safe on Telegram!). */
@@ -337,11 +396,12 @@ class IndexStore {
     return true;
   }
 
-  /** List top-level items currently in Recycle Bin. */
+  /** List top-level items currently in Recycle Bin (never leaks Private Vault!). */
   trashList() {
     const trashed = [];
     for (const n of this.nodes.values()) {
       if (n.path === '/' || !n.trashedAt) continue;
+      if (isPrivateVaultPath(n.path)) continue;
       const par = this.nodes.get(parentOf(n.path));
       if (!par || !par.trashedAt) trashed.push(n);
     }
@@ -615,6 +675,7 @@ class IndexStore {
   }
 
   stats() {
+    if (this._statsRev === this.rev && this._statsCache) return this._statsCache;
     let files = 0;
     let dirs = 0;
     let bytes = 0;
@@ -623,6 +684,7 @@ class IndexStore {
     let trashCount = 0;
     for (const n of this.nodes.values()) {
       if (n.path === '/') continue;
+      if (isPrivateVaultPath(n.path)) continue; // Zero Private Vault bytes, folders, or files leaked publicly!
       if (n.trashedAt) {
         trashCount++;
         continue;
@@ -637,7 +699,10 @@ class IndexStore {
         byCategory[cat] = (byCategory[cat] || 0) + 1;
       }
     }
-    return { files, dirs, bytes, encryptedFiles, trashCount, byCategory };
+    const res = { files, dirs, bytes, encryptedFiles, trashCount, byCategory };
+    this._statsCache = res;
+    this._statsRev = this.rev;
+    return res;
   }
 }
 
