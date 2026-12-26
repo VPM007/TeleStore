@@ -144,10 +144,17 @@ class SyncRepositoryImpl(
                 if (cleanParent.isNotEmpty()) allPaths.add(cleanParent)
             }
             val folderIdMap = HashMap<String, String>()
+            val nowMs = System.currentTimeMillis()
             for (folderPath in allPaths) {
                 runCatching {
                     val fId = folderPathResolver.resolveOrCreate(folderPath, chatId = chatId)
-                    if (fId != null) folderIdMap[folderPath] = fId
+                    if (fId != null) {
+                        folderIdMap[folderPath] = fId
+                        // Hide the Private Vault folder AND every subfolder inside it from public Files/Home!
+                        if (com.drdisagree.teledrive.core.telegram.WindowsIndexBridge.isPrivateVaultPath(folderPath)) {
+                            folderDao.setHidden(fId, true, nowMs)
+                        }
+                    }
                 }
             }
 

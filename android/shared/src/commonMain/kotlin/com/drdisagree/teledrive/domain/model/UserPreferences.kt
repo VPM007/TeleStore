@@ -47,7 +47,7 @@ data class UserPreferences(
     val diskDriveActive: Boolean = true,
     val albumGridSize: Int = 3,
     val layoutDensity: LayoutDensity = LayoutDensity.COMFORTABLE,
-    val showHiddenFiles: Boolean = true,
+    val showHiddenFiles: Boolean = false,
     val showArchivedFiles: Boolean = true,
     val showRecentFiles: Boolean = true,
     val linkPreviews: Boolean = true,
