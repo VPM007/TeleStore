@@ -4,7 +4,9 @@
   const $ = (id) => document.getElementById(id);
   const state = {
     tela: 'unidade',
-    fileView: 'drive', // drive | recent | starred | trash
+    fileView: 'drive', // drive | recent | starred | photos | trash
+    sortBy: localStorage.getItem('ts_sort') || 'name-asc',
+    viewMode: localStorage.getItem('ts_vmode') || 'list',
     currentPath: '/',
     search: '',
     currentItems: [],
@@ -63,6 +65,14 @@
     $('telaOpcoes').classList.toggle('oculto', tela !== 'opcoes');
     $('telaRegistro').classList.toggle('oculto', tela !== 'registro');
     if (tela === 'arquivos') loadFiles();
+    if (tela !== 'arquivos') {
+      if (state.fileView === 'vault') {
+        api('/api/vault-folder/lock', { method: 'POST' }).catch(() => {});
+        state.fileView = 'drive';
+        state.currentPath = '/';
+      }
+    }
+    if (tela === 'unidade') loadHomePhotos();
   }
 
   function renderState(app) {
@@ -135,9 +145,60 @@
       }
     }
 
-    // Transfers (diff-checked, with RED 1/3 -> GREEN 3/3 part badges + Cancel button!)
+    // Anti-FloodWait quiet status line
+    const fb = $('floodBanner');
+    if (fb) {
+      const f = app.flood;
+      if (f && f.pauseSec > 0) {
+        fb.textContent = `⏳ Telegram rate-limit pause (FloodWait): resuming in ${f.pauseSec}s (parts preserved).`;
+        fb.classList.remove('oculto');
+      } else if (f && f.premiumSec > 0) {
+        fb.textContent = `⏳ Telegram non-Premium rate cap: waiting ${f.premiumSec}s.`;
+        fb.classList.remove('oculto');
+      } else if (f && f.recovering) {
+        fb.textContent = `ⓘ FloodWait recovery active: ${f.recovering.workers} of ${f.recovering.max} upload workers (ramping up smoothly).`;
+        fb.classList.remove('oculto');
+      } else {
+        fb.classList.add('oculto');
+      }
+    }
+
+    // Resumable partial uploads banner
+    const pr = $('partialResumeText');
+    if (pr) {
+      const partials = app.partialUploads || [];
+      if (partials.length) {
+        const desc = partials.slice(0, 2).map((x) => `${x.drivePath.split('/').pop()} (${x.doneParts}/${x.totalParts} parts saved)`).join(', ');
+        pr.textContent = `♻ Resumable upload(s) ready: ${desc} — re-pick the same file to continue from where it stopped.`;
+        pr.classList.remove('oculto');
+      } else {
+        pr.classList.add('oculto');
+      }
+    }
+
+    // Overall Folder Upload Progress Bar (animated!)
+    const batchCard = $('folderBatchCard');
+    if (batchCard) {
+      const b = app.pcQueue && app.pcQueue.batch;
+      if (b && b.totalBytes > 0) {
+        batchCard.classList.remove('oculto');
+        const eta = b.etaSec ? ` · ETA ${b.etaSec}s` : '';
+        $('batchTitle').textContent = `📦 ${b.name} (${b.doneFiles}/${b.totalFiles} files)`;
+        $('batchStats').textContent = `${fmtBytes(b.doneBytes)} / ${fmtBytes(b.totalBytes)} (${b.pct}% · ${fmtBytes(b.speed)}/s${eta})`;
+        $('batchBar').style.width = `${b.pct}%`;
+      } else {
+        batchCard.classList.add('oculto');
+      }
+    }
+
+    // Strict Order checkbox sync
+    if ($('chkStrictOrder') && app.pcQueue) {
+      $('chkStrictOrder').checked = !!app.pcQueue.strictOrder;
+    }
+
+    // Transfers (diff-checked, with RED 1/3 -> GREEN 3/3 part badges + Pause/Resume + Cancel!)
     const list = app.transfers || [];
-    const transferHash = JSON.stringify(list.map((t) => [t.id, t.partCurrent, t.partTotal, Math.round((t.done / Math.max(1, t.total)) * 100), t.done]));
+    const transferHash = JSON.stringify(list.map((t) => [t.id, t.partCurrent, t.partTotal, Math.round((t.done / Math.max(1, t.total)) * 100), t.done, !!t.paused]));
     if (transferHash !== state.lastTransferHash) {
       state.lastTransferHash = transferHash;
       if (!list.length) {
@@ -146,27 +207,45 @@
         $('atividade').innerHTML = list.map((t) => {
           const pct = t.total > 0 ? Math.min(100, Math.round((t.done / t.total) * 100)) : 0;
           const sec = Math.max(0.2, (Date.now() - t.startedAt) / 1000);
-          const speed = fmtBytes(t.done / sec) + '/s';
+          const bps = t.paused ? 0 : (t.speed > 0 ? t.speed : (t.done / sec));
+          const speed = t.paused ? 'Paused' : `${fmtBytes(bps)}/s`;
+          const eta = !t.paused && bps > 0 && t.total > t.done ? ` · ETA ${Math.ceil((t.total - t.done) / bps)}s` : '';
+          const resumeBadge = t.resumedFrom > 0 ? `<span class="badge-part-done">resumed ${t.resumedFrom + 1}/${t.partsTotal}</span>` : '';
           const partBadge = t.partTotal > 1
             ? `<span class="${pct >= 100 ? 'badge-part-done' : 'badge-part-uploading'}">${t.partCurrent}/${t.partTotal}${pct >= 100 ? ' ✓' : ''}</span>`
             : '';
-          const cancelBtn = t.cancellable
+          const pauseBtn = t.pausable
+            ? `<button class="sec sm" data-pause-id="${esc(t.id)}" data-paused="${t.paused ? '1' : '0'}">${t.paused ? 'Resume' : 'Pause'}</button>`
+            : '';
+          const cancelBtn = (t.cancellable || t.cancelable)
             ? `<button class="perigo sm" data-cancel-id="${esc(t.id)}">Cancel</button>`
             : '';
           return `
             <div class="item item-4">
-              <span class="tipo">${t.type === 'upload' ? 'Uploading' : 'Reading'}</span>
-              <span class="nome">${esc(t.name)}${partBadge}</span>
-              <span class="file-dim">${fmtBytes(t.done)} / ${t.total ? fmtBytes(t.total) : '?'} (${speed})</span>
-              ${cancelBtn}
+              <span class="tipo">${t.paused ? 'Paused' : (t.type === 'upload' ? 'Uploading' : 'Reading')}</span>
+              <span class="nome">${esc(t.name)}${partBadge}${resumeBadge}</span>
+              <span class="file-dim">${fmtBytes(t.done)} / ${t.total ? fmtBytes(t.total) : '?'} (${speed}${eta})</span>
+              <div class="acoes" style="gap:4px">${pauseBtn}${cancelBtn}</div>
               <div class="barra"><i style="width:${pct}%"></i></div>
             </div>`;
         }).join('');
+        $('atividade').querySelectorAll('[data-pause-id]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const isPaused = btn.dataset.paused === '1';
+            try {
+              await api(isPaused ? '/api/transfer/resume' : '/api/transfer/pause', {
+                method: 'POST',
+                body: { id: btn.dataset.pauseId },
+              });
+              toast(isPaused ? 'Upload resumed.' : 'Upload paused (parts kept safe).');
+            } catch (e) { toast(e.message, true); }
+          });
+        });
         $('atividade').querySelectorAll('[data-cancel-id]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             try {
               await api('/api/transfer/cancel', { method: 'POST', body: { id: btn.dataset.cancelId } });
-              toast('Upload cancelled — uploaded parts rolled back.');
+              toast('Transfer cancelled.');
             } catch (e) { toast(e.message, true); }
           });
         });
@@ -215,6 +294,50 @@
   // ---------- Lightweight File Browser (My Drive / Recent / Starred / Recycle Bin) ----------
   const IMG_RE = /\.(jpe?g|png|gif|webp|bmp|svg|avif)$/i;
 
+  const fmtDateShort = (ms) => {
+    if (!ms) return '—';
+    try { return new Date(ms).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' }); }
+    catch { return '—'; }
+  };
+
+  function sortFileItems(items) {
+    const mode = state.sortBy || 'name-asc';
+    const extOf = (n) => (n && n.includes('.') ? n.slice(n.lastIndexOf('.') + 1).toLowerCase() : '');
+    return [...items].sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+      if (mode === 'name-desc') return (b.name || '').localeCompare(a.name || '');
+      if (mode === 'date-desc') return (b.mtime || 0) - (a.mtime || 0);
+      if (mode === 'date-asc') return (a.mtime || 0) - (b.mtime || 0);
+      if (mode === 'size-desc') return (b.size || 0) - (a.size || 0);
+      if (mode === 'size-asc') return (a.size || 0) - (b.size || 0);
+      if (mode === 'type-asc') return extOf(a.name).localeCompare(extOf(b.name)) || (a.name || '').localeCompare(b.name || '');
+      return (a.name || '').localeCompare(b.name || '');
+    });
+  }
+
+  async function loadHomePhotos() {
+    const strip = $('homePhotosStrip');
+    if (!strip || !state.app || state.app.status !== 'connected') return;
+    try {
+      const data = await api('/api/photos?limit=12');
+      const items = data.items || [];
+      if (!items.length) {
+        strip.innerHTML = '<p class="vazio">No photos yet.</p>';
+        return;
+      }
+      state.photoList = items.map((i) => i.path);
+      strip.innerHTML = items.map((it) => `
+        <div class="photo-tile" data-photo="${esc(it.path)}" title="${esc(it.name)}">
+          <img loading="lazy" src="/api/file?path=${encodeURIComponent(it.path)}" alt="${esc(it.name)}" />
+        </div>`).join('');
+      strip.querySelectorAll('.photo-tile').forEach((tile) => {
+        tile.addEventListener('click', () => openPreview(tile.dataset.photo));
+      });
+    } catch {
+      strip.innerHTML = '<p class="vazio">Photos will appear once connected.</p>';
+    }
+  }
+
   async function loadFiles() {
     try {
       const q = state.search.trim();
@@ -227,12 +350,45 @@
         data = await api('/api/recent');
       } else if (state.fileView === 'starred') {
         data = await api('/api/search?starred=1');
+      } else if (state.fileView === 'photos') {
+        data = await api('/api/photos?limit=200');
+      } else if (state.fileView === 'vault') {
+        const vPath = state.currentPath.startsWith('/Private Vault') ? state.currentPath : '/Private Vault';
+        state.currentPath = vPath;
+        // Clear previous Photos/Drive DOM IMMEDIATELY so zero content leaks behind the password prompt!
+        $('fileList').innerHTML = '<p class="vazio">Locked — enter password to continue…</p>';
+        if ($('folderCountBadge')) $('folderCountBadge').textContent = '';
+        try {
+          data = await api(`/api/list?path=${encodeURIComponent(vPath)}`);
+        } catch (err) {
+          if (/locked|password/i.test(String(err.message || ''))) {
+            const st = await api('/api/vault-folder/status');
+            const pw = prompt(st.exists ? 'Enter Protected Folder password:' : 'Create a Protected Folder password (min 4 chars):');
+            if (!pw) {
+              state.fileView = 'drive';
+              state.currentPath = '/';
+              document.querySelectorAll('#fileSubtabs .side-item').forEach((t) => t.classList.toggle('ativo', t.dataset.view === 'drive'));
+              return loadFiles();
+            }
+            await api(st.exists ? '/api/vault-folder/unlock' : '/api/vault-folder/setup', { method: 'POST', body: { password: pw } });
+            data = await api(`/api/list?path=${encodeURIComponent(vPath)}`);
+          } else {
+            throw err;
+          }
+        }
       } else {
         data = await api(`/api/list?path=${encodeURIComponent(state.currentPath)}`);
       }
       $('btEmptyTrash').classList.toggle('oculto', state.fileView !== 'trash');
+      if ($('btClearRecent')) $('btClearRecent').classList.toggle('oculto', state.fileView !== 'recent');
+      if ($('btLockVault')) $('btLockVault').classList.toggle('oculto', state.fileView !== 'vault');
+      if ($('sortSelect')) $('sortSelect').value = state.sortBy;
+      document.querySelectorAll('#viewSwitcher [data-vmode]').forEach((b) => {
+        b.classList.toggle('ativo', b.dataset.vmode === state.viewMode);
+      });
       renderBreadcrumbs();
-      const items = data.items || [];
+      const rawItems = (data.items || []).map((i) => (state.fileView === 'photos' ? { ...i, type: 'file' } : i));
+      const items = state.fileView === 'photos' ? rawItems : sortFileItems(rawItems);
       state.currentItems = items;
       const fCount = items.filter((i) => i.type === 'file').length;
       const dCount = items.filter((i) => i.type === 'dir').length;
@@ -247,37 +403,98 @@
             ? 'No starred items yet.'
             : state.fileView === 'recent'
               ? 'No recently accessed files yet.'
-              : 'Empty folder. Use "Upload files" or copy files directly into your mounted drive.';
+              : state.fileView === 'photos'
+                ? 'No photos found in your Drive yet.'
+                : 'Empty folder. Use "Upload from PC" or copy files directly into your mounted drive.';
         $('fileList').innerHTML = `<p class="vazio">${emptyMsg}</p>`;
         return;
       }
-      $('fileList').innerHTML = items.map((item) => {
-        const isDir = item.type === 'dir';
-        const parts = !isDir && item.parts && item.parts.length > 1
-          ? `<span class="badge-part-done">${item.parts.length}/${item.parts.length} ✓</span>`
-          : '';
-        const enc = item.encrypted ? '<span class="badge-enc">ENC</span>' : '';
-        const dotIdx = !isDir && item.name ? item.name.lastIndexOf('.') : -1;
-        const extBadge = dotIdx > 0 ? `<span class="badge-parts">${esc(item.name.slice(dotIdx + 1).toUpperCase().slice(0, 8))}</span>` : '';
-        const acts = state.fileView === 'trash'
-          ? '<button class="sec sm" data-act="restore">Restore</button><button class="perigo sm" data-act="delperm">Delete forever</button>'
-          : `<button class="sec sm" data-act="star" title="Star">${item.starred ? '★' : '☆'}</button>` +
-            (isDir
-              ? '<button class="sec sm" data-act="dlfolder">Download</button>'
-              : '<button class="sec sm" data-act="view">View</button><button class="sec sm" data-act="dl">Download</button>') +
-            '<button class="perigo sm" data-act="trash">Delete</button>';
-        return `
-          <div class="file-row" data-path="${esc(item.path)}" data-type="${item.type}">
-            <div class="file-name">${isDir ? '📁' : '📄'} ${esc(item.name)} ${extBadge} ${enc}</div>
-            <div class="file-dim">${fmtBytes(item.size || 0)}</div>
-            <div class="file-dim file-parts-col">${parts}</div>
-            <div class="file-acts">${acts}</div>
-          </div>`;
-      }).join('');
 
-      $('fileList').querySelectorAll('.file-row').forEach((row) => {
+      const iconFor = (item) => {
+        if (item.type === 'dir') return '📁';
+        const n = String(item.name || '').toLowerCase();
+        if (IMG_RE.test(n)) return '🖼';
+        if (/\.(mp4|mkv|mov|avi|webm|wmv|flv|ts)$/.test(n)) return '🎬';
+        if (/\.(mp3|m4a|flac|wav|ogg|opus)$/.test(n)) return '🎵';
+        if (/\.(zip|7z|rar|tar|gz)$/.test(n)) return '🗜';
+        if (/\.pdf$/.test(n)) return '📕';
+        return '📄';
+      };
+
+      const extOfName = (item) => {
+        if (item.type === 'dir') return 'Folder';
+        const dotIdx = item.name ? item.name.lastIndexOf('.') : -1;
+        return dotIdx > 0 ? item.name.slice(dotIdx + 1).toUpperCase().slice(0, 8) : 'FILE';
+      };
+
+      if (state.fileView === 'photos' || state.viewMode === 'grid') {
+        $('fileList').innerHTML = `<div class="file-grid">${items.map((item) => {
+          const isDir = item.type === 'dir';
+          const isImg = !isDir && IMG_RE.test(item.name || '');
+          const thumb = isImg
+            ? `<img loading="lazy" src="/api/file?path=${encodeURIComponent(item.path)}" alt="${esc(item.name)}" />`
+            : `<span>${iconFor(item)}</span>`;
+          return `
+            <div class="grid-card file-row-hit" data-path="${esc(item.path)}" data-type="${item.type}">
+              <div class="grid-thumb">${thumb}</div>
+              <div class="grid-title" title="${esc(item.name)}">${esc(item.name)}</div>
+              <div class="grid-meta"><span>${fmtBytes(item.size || 0)}</span><span>${esc(extOfName(item))}</span></div>
+            </div>`;
+        }).join('')}</div>`;
+      } else if (state.viewMode === 'details') {
+        const header = `<div class="details-header"><span>Name</span><span>Date Modified</span><span>Type</span><span>Size</span><span>Actions</span></div>`;
+        $('fileList').innerHTML = header + items.map((item) => {
+          const isDir = item.type === 'dir';
+          const acts = state.fileView === 'trash'
+            ? '<button class="sec sm" data-act="restore">Restore</button><button class="perigo sm" data-act="delperm">Delete</button>'
+            : `<button class="sec sm" data-act="star" title="Star">${item.starred ? '★' : '☆'}</button>` +
+              (isDir
+                ? '<button class="sec sm" data-act="dlfolder">Zip</button>'
+                : '<button class="sec sm" data-act="view">View</button><button class="sec sm" data-act="dl">DL</button>') +
+              '<button class="perigo sm" data-act="trash">Del</button>';
+          return `
+            <div class="file-row details-row file-row-hit" data-path="${esc(item.path)}" data-type="${item.type}">
+              <div class="file-name">${iconFor(item)} ${esc(item.name)}</div>
+              <div class="file-dim">${fmtDateShort(item.mtime)}</div>
+              <div class="file-dim">${esc(extOfName(item))}</div>
+              <div class="file-dim">${fmtBytes(item.size || 0)}</div>
+              <div class="file-acts">${acts}</div>
+            </div>`;
+        }).join('');
+      } else {
+        $('fileList').innerHTML = items.map((item) => {
+          const isDir = item.type === 'dir';
+          const parts = !isDir && item.parts && item.parts.length > 1
+            ? `<span class="badge-part-done">${item.parts.length}/${item.parts.length} ✓</span>`
+            : '';
+          const enc = item.encrypted ? '<span class="badge-enc">ENC</span>' : '';
+          const dotIdx = !isDir && item.name ? item.name.lastIndexOf('.') : -1;
+          const extBadge = dotIdx > 0 ? `<span class="badge-parts">${esc(item.name.slice(dotIdx + 1).toUpperCase().slice(0, 8))}</span>` : '';
+          const acts = state.fileView === 'trash'
+            ? '<button class="sec sm" data-act="restore">Restore</button><button class="perigo sm" data-act="delperm">Delete forever</button>'
+            : `<button class="sec sm" data-act="star" title="Star">${item.starred ? '★' : '☆'}</button>` +
+              (isDir
+                ? '<button class="sec sm" data-act="dlfolder">Download</button>'
+                : '<button class="sec sm" data-act="view">View</button><button class="sec sm" data-act="dl">Download</button>') +
+              '<button class="perigo sm" data-act="trash">Delete</button>';
+          return `
+            <div class="file-row file-row-hit" data-path="${esc(item.path)}" data-type="${item.type}">
+              <div class="file-name">${iconFor(item)} ${esc(item.name)} ${extBadge} ${enc}</div>
+              <div class="file-dim">${fmtBytes(item.size || 0)}</div>
+              <div class="file-dim file-parts-col">${parts}</div>
+              <div class="file-acts">${acts}</div>
+            </div>`;
+        }).join('');
+      }
+
+      $('fileList').querySelectorAll('.file-row-hit').forEach((row) => {
         const p = row.dataset.path;
         const type = row.dataset.type;
+        row.addEventListener('contextmenu', (ev) => {
+          ev.preventDefault();
+          if (state.fileView === 'trash') return;
+          openCtxMenu(ev.clientX, ev.clientY, p, type);
+        });
         row.addEventListener('click', async (e) => {
           const btn = e.target.closest('[data-act]');
           if (btn) {
@@ -324,7 +541,7 @@
           if (state.fileView === 'trash') return;
           if (type === 'dir') {
             state.fileView = 'drive';
-            document.querySelectorAll('#fileSubtabs .subtab').forEach((t) => t.classList.toggle('ativo', t.dataset.view === 'drive'));
+            document.querySelectorAll('#fileSubtabs .side-item').forEach((t) => t.classList.toggle('ativo', t.dataset.view === 'drive'));
             state.currentPath = p;
             state.search = '';
             $('searchInput').value = '';
@@ -384,6 +601,9 @@
     const body = $('previewBody');
     const castBtn = $('btCastVideo');
     castBtn.classList.add('oculto');
+    if ($('btOpenVlc')) $('btOpenVlc').classList.add('oculto');
+    if ($('btExtractPc')) $('btExtractPc').classList.add('oculto');
+    if ($('btExtractCloud')) $('btExtractCloud').classList.add('oculto');
     state.activeVideoEl = null;
 
     if (IMG_RE.test(ext)) {
@@ -401,16 +621,19 @@
         preloadPhoto((state.photoIndex + 1) % state.photoList.length);
         preloadPhoto((state.photoIndex - 1 + state.photoList.length) % state.photoList.length);
       }
-    } else if (/^\.(mp4|webm|mov|mkv)$/.test(ext)) {
+    } else if (/^\.(mp4|webm|mov|mkv|avi|wmv|flv|ts)$/.test(ext)) {
       state.photoIndex = -1;
       state.activePreviewPath = filePath;
       body.innerHTML = `<div class="preview-stage"><video id="previewVideo" src="${url}" controls autoplay preload="auto"></video><div id="castBanner" class="cast-banner oculto"><b>Casting / Sharing to external screen</b><br><span class="dica">Local playback is paused so it plays only on your TV / cast device.</span></div></div>`;
       const vid = $('previewVideo');
       state.activeVideoEl = vid;
       castBtn.classList.remove('oculto');
+      if ($('btOpenVlc')) $('btOpenVlc').classList.toggle('oculto', !(state.app && state.app.vlcAvailable));
     } else if (/^\.(mp3|m4a|flac|wav|ogg|opus)$/.test(ext)) {
       state.photoIndex = -1;
+      state.activePreviewPath = filePath;
       body.innerHTML = `<audio src="${url}" controls autoplay></audio>`;
+      if ($('btOpenVlc')) $('btOpenVlc').classList.toggle('oculto', !(state.app && state.app.vlcAvailable));
     } else if (ext === '.pdf') {
       state.photoIndex = -1;
       body.innerHTML = `<iframe src="${url}"></iframe>`;
@@ -423,7 +646,11 @@
       } catch (e) { body.innerHTML = `<p class="vazio">${esc(e.message)}</p>`; }
     } else {
       state.photoIndex = -1;
-      body.innerHTML = `<div style="text-align:center"><p class="vazio">No inline preview for this file type.</p><br><a class="prim sm" href="${url}&download=1">Download</a></div>`;
+      state.activePreviewPath = filePath;
+      const isArchive = /\.(zip|7z|tar|gz|tgz)$/i.test(ext);
+      if ($('btExtractPc')) $('btExtractPc').classList.toggle('oculto', !isArchive);
+      if ($('btExtractCloud')) $('btExtractCloud').classList.toggle('oculto', !isArchive);
+      body.innerHTML = `<div style="text-align:center"><p class="vazio">${isArchive ? 'Archive ready — use <b>Extract to PC</b> or <b>Extract to Cloud</b> above for fast sequential unpacking.' : 'No inline preview for this file type.'}</p><br><a class="prim sm" href="${url}&download=1">Download</a></div>`;
     }
     $('previewModal').classList.remove('oculto');
   }
@@ -506,7 +733,94 @@
     state.wasLoggedIn = false;
   });
 
-  // Sync Existing Telegram Chats
+  // Sync or Zero-Storage Direct Stream Existing Telegram Chats
+  function renderChatList() {
+    const q = ($('chatSearchInput') ? $('chatSearchInput').value : '').trim().toLowerCase();
+    const filtered = state.loadedChats
+      .map((c, idx) => ({ c, idx }))
+      .filter(({ c }) => !q || String(c.title || '').toLowerCase().includes(q) || String(c.kind || '').toLowerCase().includes(q));
+    if (!filtered.length) {
+      $('chatList').innerHTML = '<p class="vazio">No matching chats.</p>';
+      return;
+    }
+    $('chatList').innerHTML = filtered.map(({ c, idx }) => `
+      <div class="file-row" style="grid-template-columns:28px 1fr 90px 128px;cursor:default">
+        <input type="checkbox" class="chat-chk" data-idx="${idx}" style="width:16px;height:16px;cursor:pointer" />
+        <span class="file-name">${esc(c.title)}</span>
+        <span class="file-dim">${esc(c.kind)}</span>
+        <button class="sec sm" data-stream-idx="${idx}" title="Watch videos & photos directly without adding 0 GB to your cloud drive">Stream (0 GB)</button>
+      </div>
+    `).join('');
+    $('chatList').querySelectorAll('[data-stream-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => openChatStreamViewer(state.loadedChats[Number(btn.dataset.streamIdx)]));
+    });
+  }
+
+  async function openChatStreamViewer(chat) {
+    if (!chat) return;
+    $('chatStreamCard').classList.remove('oculto');
+    $('chatStreamTitle').textContent = `Direct Stream: ${chat.title} (0 GB added to Cloud)`;
+    $('chatStreamList').innerHTML = '<p class="vazio">Loading media directly from Telegram…</p>';
+    try {
+      const r = await api('/api/chats/preview', { method: 'POST', body: { ref: chat.ref, limit: 80 } });
+      const items = r.items || [];
+      if (!items.length) {
+        $('chatStreamList').innerHTML = '<p class="vazio">No videos, photos, audio, or documents found in this chat.</p>';
+        return;
+      }
+      const chatParam = encodeURIComponent(JSON.stringify(chat.ref));
+      $('chatStreamList').innerHTML = items.map((m) => {
+        const icon = m.kind === 'video' ? '🎬' : m.kind === 'photo' ? '🖼' : m.kind === 'audio' ? '🎵' : '📄';
+        const url = `/api/chats/stream?chat=${chatParam}&msgId=${m.msgId}&size=${m.size}&mime=${encodeURIComponent(m.mime)}&name=${encodeURIComponent(m.name)}${m.thumb ? `&thumb=${encodeURIComponent(m.thumb)}` : ''}`;
+        return `
+          <div class="file-row" style="grid-template-columns:1fr 85px 150px">
+            <span class="file-name">${icon} ${esc(m.name)}</span>
+            <span class="file-dim">${fmtBytes(m.size || 0)}</span>
+            <div class="file-acts">
+              <button class="prim sm" data-play-url="${esc(url)}" data-play-name="${esc(m.name)}" data-play-mime="${esc(m.mime)}">Stream</button>
+              ${(m.kind === 'video' || m.kind === 'audio') ? `<button class="sec sm" data-vlc-url="${esc(url)}" data-vlc-name="${esc(m.name)}">VLC</button>` : ''}
+            </div>
+          </div>`;
+      }).join('');
+      $('chatStreamList').querySelectorAll('[data-play-url]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const url = b.dataset.playUrl;
+          const name = b.dataset.playName;
+          const mime = b.dataset.playMime || '';
+          $('previewTitle').textContent = `${name} (Direct Stream · 0 GB stored)`;
+          $('previewDownload').href = url;
+          $('btCastVideo').classList.add('oculto');
+          if ($('btOpenVlc')) $('btOpenVlc').classList.add('oculto');
+          if ($('btExtractPc')) $('btExtractPc').classList.add('oculto');
+          if ($('btExtractCloud')) $('btExtractCloud').classList.add('oculto');
+          if (mime.startsWith('image/')) {
+            $('previewBody').innerHTML = `<img src="${url}" alt="${esc(name)}" />`;
+          } else if (mime.startsWith('video/')) {
+            $('previewBody').innerHTML = `<video src="${url}" controls autoplay preload="auto"></video>`;
+          } else if (mime.startsWith('audio/')) {
+            $('previewBody').innerHTML = `<audio src="${url}" controls autoplay></audio>`;
+          } else {
+            $('previewBody').innerHTML = `<div style="text-align:center"><p class="vazio">Stream ready — click Download to save locally.</p></div>`;
+          }
+          $('previewModal').classList.remove('oculto');
+        });
+      });
+      $('chatStreamList').querySelectorAll('[data-vlc-url]').forEach((b) => {
+        b.addEventListener('click', async () => {
+          try {
+            await api('/api/files/vlc', { method: 'POST', body: { streamUrl: b.dataset.vlcUrl, title: b.dataset.vlcName } });
+            toast('Opened direct Telegram stream in VLC (0 GB stored)!');
+          } catch (e) { toast(e.message, true); }
+        });
+      });
+    } catch (e) {
+      $('chatStreamList').innerHTML = `<p class="vazio">${esc(e.message)}</p>`;
+    }
+  }
+
+  if ($('chatSearchInput')) $('chatSearchInput').addEventListener('input', renderChatList);
+  if ($('btCloseChatStream')) $('btCloseChatStream').addEventListener('click', () => $('chatStreamCard').classList.add('oculto'));
+
   $('btLoadChats').addEventListener('click', async () => {
     try {
       $('chatList').innerHTML = '<p class="vazio">Loading chats from Telegram...</p>';
@@ -516,13 +830,7 @@
         $('chatList').innerHTML = '<p class="vazio">No chats found.</p>';
         return;
       }
-      $('chatList').innerHTML = state.loadedChats.map((c, i) => `
-        <label class="file-row" style="grid-template-columns:28px 1fr 90px;cursor:pointer">
-          <input type="checkbox" class="chat-chk" data-idx="${i}" style="width:16px;height:16px" />
-          <span class="file-name">${esc(c.title)}</span>
-          <span class="file-dim">${esc(c.kind)}</span>
-        </label>
-      `).join('');
+      renderChatList();
     } catch (e) {
       $('chatList').innerHTML = `<p class="vazio">${esc(e.message)}</p>`;
     }
@@ -531,10 +839,24 @@
   $('btSyncChats').addEventListener('click', async () => {
     const selected = [...document.querySelectorAll('.chat-chk:checked')].map((cb) => state.loadedChats[Number(cb.dataset.idx)]).filter(Boolean);
     if (!selected.length) return toast('Select at least one chat to sync.', true);
+    const destFolder = $('chatDestSelect') ? $('chatDestSelect').value : '/Telegram';
+    let vaultPassword = '';
+    if (destFolder === '/Private Vault') {
+      const st = await api('/api/vault-folder/status');
+      if (!st.exists) {
+        const newPw = prompt('Private Vault has no password yet. Create one (min 4 chars):');
+        if (!newPw) return;
+        await api('/api/vault-folder/setup', { method: 'POST', body: { password: newPw } });
+        vaultPassword = newPw;
+      } else if (!st.unlocked) {
+        vaultPassword = prompt('Enter Private Vault password to sync into /Private Vault:') || '';
+        if (!vaultPassword) return;
+      }
+    }
     try {
-      toast(`Syncing ${selected.length} chat(s)...`);
-      const r = await api('/api/chats/sync', { method: 'POST', body: { chats: selected } });
-      toast(`Synced! ${r.added || 0} new file(s) added under /Telegram/`);
+      toast(`Syncing ${selected.length} chat(s) into ${destFolder}...`);
+      const r = await api('/api/chats/sync', { method: 'POST', body: { chats: selected, destFolder, vaultPassword } });
+      toast(`Synced! ${r.added || 0} new file(s) added under ${r.destFolder || destFolder}`);
     } catch (e) {
       toast(e.message, true);
     }
@@ -542,6 +864,99 @@
 
   $('btClosePreview').addEventListener('click', closePreview);
   $('previewModal').addEventListener('click', (e) => { if (e.target === $('previewModal')) closePreview(); });
+
+  // v2.5.0: Resumable PC Upload (Zero Temp Copy), rclone RC Queue & VLC Streaming
+  if ($('btPcFiles')) {
+    $('btPcFiles').addEventListener('click', async () => {
+      try {
+        const r = await api('/api/upload/pc', { method: 'POST', body: { mode: 'files', destDir: state.cwd || '/' } });
+        if (!r.cancelled && r.queued > 0) toast(`Queued ${r.queued} file(s) from PC (resumable 512 MB parts).`);
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+  if ($('btPcFolder')) {
+    $('btPcFolder').addEventListener('click', async () => {
+      try {
+        const r = await api('/api/upload/pc', { method: 'POST', body: { mode: 'folder', destDir: state.cwd || '/' } });
+        if (!r.cancelled && r.queued > 0) toast(`Queued ${r.queued} file(s) from folder (resumable).`);
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+  if ($('btBoostQueue')) {
+    $('btBoostQueue').addEventListener('click', async () => {
+      try {
+        const r = await api('/api/drive/queue/boost', { method: 'POST' });
+        toast(r.kicked > 0 ? `Flushed ${r.kicked} queued drive upload(s) immediately.` : 'No waiting drive uploads to flush.');
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+  if ($('btOpenVlc')) {
+    $('btOpenVlc').addEventListener('click', async () => {
+      if (!state.activePreviewPath) return;
+      try {
+        await api('/api/files/vlc', { method: 'POST', body: { path: state.activePreviewPath } });
+        toast('Opened stream in VLC media player.');
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+  // v2.6.0: Strict Order, Remote URL Upload, and In-App ZIP/7z Extraction
+  if ($('chkStrictOrder')) {
+    $('chkStrictOrder').addEventListener('change', async () => {
+      try {
+        await api('/api/queue/settings', { method: 'POST', body: { strictOrder: $('chkStrictOrder').checked } });
+        toast($('chkStrictOrder').checked ? 'Strict upload order enabled (1-by-1 FIFO).' : 'Strict upload order disabled.');
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+  if ($('btUrlUpload')) {
+    $('btUrlUpload').addEventListener('click', async () => {
+      const url = prompt('Paste a direct http:// or https:// file URL to stream straight to Telegram:');
+      if (!url || !url.trim()) return;
+      try {
+        const r = await api('/api/upload/url', { method: 'POST', body: { url: url.trim(), destDir: state.cwd || '/' } });
+        toast(`Streaming "${r.name}" from URL straight to Telegram!`);
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+  if ($('btExtractPc')) {
+    $('btExtractPc').addEventListener('click', async () => {
+      if (!state.activePreviewPath) return;
+      try {
+        const r = await api('/api/files/extract', { method: 'POST', body: { path: state.activePreviewPath, mode: 'pc' } });
+        if (!r.cancelled) toast('Downloading & extracting sequentially to your PC folder (see Transfers & Log).');
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+  if ($('btExtractCloud')) {
+    $('btExtractCloud').addEventListener('click', async () => {
+      if (!state.activePreviewPath) return;
+      try {
+        await api('/api/files/extract', { method: 'POST', body: { path: state.activePreviewPath, mode: 'cloud' } });
+        toast('Extracting archive & queuing contents back to TeleStore Cloud (dedup + resumable).');
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+  // Smooth 3s rclone RC queue polling only when mounted
+  setInterval(async () => {
+    const qEl = $('rcQueueText');
+    const bEl = $('btBoostQueue');
+    if (!qEl || !state.app || !state.app.drive || !state.app.drive.mounted) {
+      if (qEl) qEl.classList.add('oculto');
+      if (bEl) bEl.classList.add('oculto');
+      return;
+    }
+    try {
+      const q = await api('/api/drive/queue');
+      if (q && q.total > 0) {
+        qEl.textContent = `Drive Queue: ${q.uploading} uploading · ${q.pending} waiting (${fmtBytes(q.totalBytes)} total)`;
+        qEl.classList.remove('oculto');
+        if (bEl) bEl.classList.toggle('oculto', q.pending === 0);
+      } else {
+        qEl.classList.add('oculto');
+        if (bEl) bEl.classList.add('oculto');
+      }
+    } catch {}
+  }, 3000);
   document.addEventListener('keydown', (e) => {
     if ($('previewModal').classList.contains('oculto')) return;
     if (e.key === 'Escape') closePreview();
@@ -549,16 +964,193 @@
     if (e.key === 'ArrowLeft') showPhotoDelta(-1);
   });
 
-  document.querySelectorAll('#fileSubtabs .subtab').forEach((tab) => {
+  document.querySelectorAll('#fileSubtabs .side-item').forEach((tab) => {
     tab.addEventListener('click', () => {
-      document.querySelectorAll('#fileSubtabs .subtab').forEach((t) => t.classList.remove('ativo'));
+      const prevView = state.fileView;
+      const nextView = tab.dataset.view;
+      if (prevView === 'vault' && nextView !== 'vault') {
+        api('/api/vault-folder/lock', { method: 'POST' }).catch(() => {});
+      }
+      document.querySelectorAll('#fileSubtabs .side-item').forEach((t) => t.classList.remove('ativo'));
       tab.classList.add('ativo');
-      state.fileView = tab.dataset.view;
+      state.fileView = nextView;
+      if (nextView === 'vault') state.currentPath = '/Private Vault';
+      else if (nextView === 'drive' && state.currentPath.startsWith('/Private Vault')) state.currentPath = '/';
       state.search = '';
       $('searchInput').value = '';
       loadFiles();
     });
   });
+  if ($('btClearRecent')) {
+    $('btClearRecent').addEventListener('click', async () => {
+      try {
+        await api('/api/recent/clear', { method: 'POST' });
+        toast('Recent history cleared.');
+        loadFiles();
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+  if ($('btLockVault')) {
+    $('btLockVault').addEventListener('click', async () => {
+      await api('/api/vault-folder/lock', { method: 'POST' }).catch(() => {});
+      state.fileView = 'drive';
+      state.currentPath = '/';
+      document.querySelectorAll('#fileSubtabs .side-item').forEach((t) => t.classList.toggle('ativo', t.dataset.view === 'drive'));
+      toast('Protected folder locked.');
+      loadFiles();
+    });
+  }
+
+  // v2.9.0: Hidden Protected Folder access (Options button OR 5x click on version label) + Password Reset
+  const openHiddenVault = async () => {
+    state.fileView = 'vault';
+    state.currentPath = '/Private Vault';
+    document.querySelectorAll('#fileSubtabs .side-item').forEach((t) => t.classList.remove('ativo'));
+    switchTab('arquivos');
+  };
+  if ($('btHiddenVaultOpen')) $('btHiddenVaultOpen').addEventListener('click', openHiddenVault);
+  if ($('btHiddenVaultReset')) {
+    $('btHiddenVaultReset').addEventListener('click', async () => {
+      try {
+        const st = await api('/api/vault-folder/status');
+        if (!st.exists) {
+          const pw = prompt('No password set yet. Create a Protected Folder password (min 4 chars):');
+          if (!pw) return;
+          await api('/api/vault-folder/setup', { method: 'POST', body: { password: pw } });
+          return toast('Protected folder password created.');
+        }
+        const oldPw = prompt('Enter CURRENT password (or leave blank to force-reset the lock without deleting files):');
+        const newPw = prompt('Enter NEW Protected Folder password (min 4 chars):');
+        if (!newPw) return;
+        const forceReset = !oldPw;
+        if (forceReset && !confirm('Reset forgotten password lock? Your files remain safely intact.')) return;
+        await api('/api/vault-folder/reset', { method: 'POST', body: { oldPassword: oldPw || '', newPassword: newPw, forceReset } });
+        toast('Protected folder password updated!');
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+  let vClickCount = 0;
+  let vClickTimer = null;
+  if ($('versaoApp')) {
+    $('versaoApp').addEventListener('click', () => {
+      vClickCount++;
+      clearTimeout(vClickTimer);
+      vClickTimer = setTimeout(() => { vClickCount = 0; }, 1800);
+      if (vClickCount >= 5) {
+        vClickCount = 0;
+        openHiddenVault();
+      }
+    });
+  }
+
+  // v2.9.0: Zero-Bandwidth File Manager (Cut / Copy / Paste / Move / Rename — 0 B re-uploaded!)
+  const ctxMenu = $('ctxMenu');
+  let ctxTarget = null;
+  const hideCtx = () => { if (ctxMenu) ctxMenu.classList.add('oculto'); };
+  const updatePasteBtn = () => {
+    const btn = $('btPasteHere');
+    if (!btn) return;
+    if (state.clipboard && state.clipboard.path) {
+      const lbl = state.clipboard.mode === 'cut' ? 'Paste (Move)' : 'Paste (Copy)';
+      btn.textContent = `${lbl}: ${state.clipboard.path.split('/').pop()}`;
+      btn.classList.remove('oculto');
+    } else {
+      btn.classList.add('oculto');
+    }
+  };
+  function openCtxMenu(x, y, itemPath, itemType) {
+    if (!ctxMenu) return;
+    ctxTarget = { path: itemPath, type: itemType };
+    ctxMenu.style.left = Math.min(x, window.innerWidth - 190) + 'px';
+    ctxMenu.style.top = Math.min(y, window.innerHeight - 210) + 'px';
+    ctxMenu.classList.remove('oculto');
+  }
+  document.addEventListener('click', hideCtx);
+  if (ctxMenu) {
+    ctxMenu.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const btn = e.target.closest('[data-ctx]');
+      if (!btn || !ctxTarget) return;
+      const act = btn.dataset.ctx;
+      const { path: srcPath } = ctxTarget;
+      const srcName = srcPath.split('/').pop();
+      hideCtx();
+      try {
+        if (act === 'cut') {
+          state.clipboard = { mode: 'cut', path: srcPath };
+          updatePasteBtn();
+          toast(`Cut "${srcName}" — open destination folder and click Paste.`);
+        } else if (act === 'copy') {
+          state.clipboard = { mode: 'copy', path: srcPath };
+          updatePasteBtn();
+          toast(`Copied "${srcName}" — open destination folder and click Paste (0 B uploaded).`);
+        } else if (act === 'moveto') {
+          const dstDir = prompt(`Move "${srcName}" to which folder path?\n(Example: /Documents or /Private Vault)`, state.currentPath || '/');
+          if (!dstDir) return;
+          const cleanDir = dstDir.trim().replace(/\/+$/, '') || '';
+          const dstPath = `${cleanDir}/${srcName}`.replace(/\/+/g, '/');
+          await api('/api/move', { method: 'POST', body: { from: srcPath, to: dstPath } });
+          toast(`Moved "${srcName}" → ${dstPath} (instant, 0 B uploaded!).`);
+          loadFiles();
+        } else if (act === 'rename') {
+          const newName = prompt('New name:', srcName);
+          if (!newName || !newName.trim() || newName.trim() === srcName) return;
+          const parent = srcPath.slice(0, srcPath.lastIndexOf('/')) || '';
+          const dstPath = `${parent}/${newName.trim()}`.replace(/\/+/g, '/');
+          await api('/api/move', { method: 'POST', body: { from: srcPath, to: dstPath } });
+          toast(`Renamed to "${newName.trim()}" (instant!).`);
+          loadFiles();
+        } else if (act === 'delete') {
+          await api('/api/delete', { method: 'POST', body: { path: srcPath, permanent: false } });
+          toast('Moved to Recycle Bin.');
+          loadFiles();
+        }
+      } catch (err) { toast(err.message, true); }
+    });
+  }
+  if ($('btPasteHere')) {
+    $('btPasteHere').addEventListener('click', async () => {
+      const clip = state.clipboard;
+      if (!clip || !clip.path) return;
+      const srcName = clip.path.split('/').pop();
+      const baseDir = state.fileView === 'vault' ? state.currentPath : (state.fileView === 'drive' ? state.currentPath : '/');
+      const dstPath = `${baseDir === '/' ? '' : baseDir}/${srcName}`.replace(/\/+/g, '/');
+      try {
+        if (clip.mode === 'cut') {
+          await api('/api/move', { method: 'POST', body: { from: clip.path, to: dstPath } });
+          state.clipboard = null;
+          toast(`Moved "${srcName}" here (instant, 0 B uploaded!).`);
+        } else {
+          await api('/api/copy', { method: 'POST', body: { from: clip.path, to: dstPath } });
+          toast(`Copied "${srcName}" here (instant, 0 B uploaded!).`);
+        }
+        updatePasteBtn();
+        loadFiles();
+      } catch (err) { toast(err.message, true); }
+    });
+  }
+  if ($('sortSelect')) {
+    $('sortSelect').addEventListener('change', () => {
+      state.sortBy = $('sortSelect').value;
+      localStorage.setItem('ts_sort', state.sortBy);
+      loadFiles();
+    });
+  }
+  document.querySelectorAll('#viewSwitcher [data-vmode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.viewMode = btn.dataset.vmode;
+      localStorage.setItem('ts_vmode', state.viewMode);
+      loadFiles();
+    });
+  });
+  if ($('btOpenPhotos')) {
+    $('btOpenPhotos').addEventListener('click', () => {
+      state.fileView = 'photos';
+      document.querySelectorAll('#fileSubtabs .side-item').forEach((t) => t.classList.toggle('ativo', t.dataset.view === 'photos'));
+      switchTab('arquivos');
+    });
+  }
+  setTimeout(loadHomePhotos, 1800);
 
   $('btEmptyTrash').addEventListener('click', async () => {
     if (!confirm('Permanently delete ALL items in the Recycle Bin from Telegram Cloud? This cannot be undone.')) return;

@@ -17,9 +17,15 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
-const { norm, baseOf, parentOf, detectCategory } = require('./index-store');
+const {
+  norm, baseOf, parentOf, detectCategory,
+  PRIVATE_VAULT_ROOT, isPrivateVaultPath, hashVaultPassword, verifyVaultPassword,
+} = require('./index-store');
 const { FREE_MAX_PART_BYTES, PREMIUM_MAX_PART_BYTES } = require('./telegram');
 const { streamFolderAsZip } = require('./zip-stream');
+const { openInVlc } = require('./pc-upload');
+const { startUrlUpload } = require('./url-upload');
+const { extractArchive } = require('./archive-extract');
 const tsCrypto = require('./crypto');
 
 const MIME_TYPES = {
@@ -78,6 +84,22 @@ class ApiServer {
     this.server = null;
     this.port = 0;
     this.sseClients = new Set();
+    this.privateVaultUnlocked = false;
+    this.privateVaultUnlockAt = 0;
+    this.privateVaultIdleMs = 15 * 60 * 1000; // 15-min idle auto-lock backup
+  }
+
+  isVaultUnlocked() {
+    if (!this.privateVaultUnlocked) return false;
+    if (Date.now() - this.privateVaultUnlockAt > this.privateVaultIdleMs) {
+      this.privateVaultUnlocked = false;
+      return false;
+    }
+    return true;
+  }
+
+  touchVault() {
+    if (this.privateVaultUnlocked) this.privateVaultUnlockAt = Date.now();
   }
 
   listen(port = 48123) {
@@ -111,6 +133,11 @@ class ApiServer {
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of this.sseClients) {
       try {
+        if (res.destroyed || res.writableEnded || res.writableLength > 512 * 1024) {
+          this.sseClients.delete(res);
+          try { res.destroy(); } catch {}
+          continue;
+        }
         res.write(payload);
       } catch {
         this.sseClients.delete(res);
@@ -279,6 +306,213 @@ class ApiServer {
       return this._sendJson(res, 200, { ok: true, data: this.state.snapshot() });
     }
 
+    // rclone RC Queue Visibility & Instant Flush
+    if (p === '/api/drive/queue' && req.method === 'GET') {
+      const queue = await this.state.mounter.rcQueue();
+      return this._sendJson(res, 200, { ok: true, data: queue });
+    }
+    if (p === '/api/drive/queue/boost' && req.method === 'POST') {
+      const result = await this.state.mounter.boostQueue();
+      return this._sendJson(res, 200, { ok: true, data: result });
+    }
+
+    // Native Windows Direct PC Upload (Zero Temp Copy, Resumable 512 MB Parts)
+    if (p === '/api/upload/pc' && req.method === 'POST') {
+      const body = await this._readJson(req);
+      const mode = body.mode === 'folder' ? 'folder' : 'files';
+      const destDir = norm(body.destDir || '/');
+      const result = await this.state.pcUpload.pickAndQueue({ mode, destDir });
+      return this._sendJson(res, 200, { ok: true, data: result });
+    }
+
+    // All Photos Gallery API (sorted newest-first across entire Drive; NEVER leaks Private Vault!)
+    if (p === '/api/photos' && req.method === 'GET') {
+      const limit = Math.max(1, Math.min(300, Number(urlObj.searchParams.get('limit')) || 120));
+      const items = [];
+      const IMG = /\.(jpe?g|png|gif|webp|bmp|avif)$/i;
+      for (const n of this.state.index.nodes.values()) {
+        if (n.type === 'file' && !n.trashed && !n.trashedAt && !isPrivateVaultPath(n.path) && (IMG.test(n.path) || String(n.mime || '').startsWith('image/'))) {
+          items.push({ path: n.path, name: baseOf(n.path), size: n.size || 0, mtime: n.mtime || 0, starred: !!n.starred });
+        }
+      }
+      items.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+      return this._sendJson(res, 200, { ok: true, items: items.slice(0, limit), total: items.length });
+    }
+
+    // Clear Recent history (1-click)
+    if (p === '/api/recent/clear' && req.method === 'POST') {
+      this.state.index.clearRecent();
+      this.state.scheduleBackup();
+      return this._sendJson(res, 200, { ok: true });
+    }
+
+    // Cross-Platform Private Vault Folder Lock (/Private Vault)
+    if (p === '/api/vault-folder/status' && req.method === 'GET') {
+      const hasPass = !!(this.state.index.meta.privateVault && this.state.index.meta.privateVault.hash);
+      return this._sendJson(res, 200, { ok: true, exists: hasPass, unlocked: this.isVaultUnlocked(), root: PRIVATE_VAULT_ROOT });
+    }
+    if (p === '/api/vault-folder/setup' && req.method === 'POST') {
+      const body = await this._readJson(req);
+      const pw = String(body.password || '');
+      if (pw.length < 4) return this._sendJson(res, 400, { ok: false, error: 'Vault password must be at least 4 characters.' });
+      this.state.index.meta.privateVault = hashVaultPassword(pw);
+      this.state.index.mkdirp(PRIVATE_VAULT_ROOT);
+      this.state.index.changed();
+      this.state.scheduleBackup();
+      this.privateVaultUnlocked = true;
+      this.privateVaultUnlockAt = Date.now();
+      return this._sendJson(res, 200, { ok: true, exists: true, unlocked: true });
+    }
+    if (p === '/api/vault-folder/unlock' && req.method === 'POST') {
+      const body = await this._readJson(req);
+      const meta = this.state.index.meta.privateVault;
+      if (!meta || !meta.hash) return this._sendJson(res, 404, { ok: false, error: 'No Private Vault password set yet.' });
+      if (!verifyVaultPassword(String(body.password || ''), meta)) {
+        return this._sendJson(res, 403, { ok: false, error: 'Incorrect Private Vault password.' });
+      }
+      this.privateVaultUnlocked = true;
+      this.privateVaultUnlockAt = Date.now();
+      this.state.index.mkdirp(PRIVATE_VAULT_ROOT);
+      return this._sendJson(res, 200, { ok: true, unlocked: true });
+    }
+    if (p === '/api/vault-folder/lock' && req.method === 'POST') {
+      this.privateVaultUnlocked = false;
+      return this._sendJson(res, 200, { ok: true, unlocked: false });
+    }
+    if (p === '/api/vault-folder/reset' && req.method === 'POST') {
+      const body = await this._readJson(req);
+      const meta = this.state.index.meta.privateVault;
+      const newPw = String(body.newPassword || '');
+      if (newPw.length < 4) return this._sendJson(res, 400, { ok: false, error: 'New password must be at least 4 characters.' });
+      if (meta && meta.hash && !body.forceReset) {
+        if (!verifyVaultPassword(String(body.oldPassword || ''), meta)) {
+          return this._sendJson(res, 403, { ok: false, error: 'Current password is incorrect.' });
+        }
+      }
+      this.state.index.meta.privateVault = hashVaultPassword(newPw);
+      this.state.index.mkdirp(PRIVATE_VAULT_ROOT);
+      this.state.index.changed();
+      this.state.scheduleBackup();
+      this.privateVaultUnlocked = true;
+      this.privateVaultUnlockAt = Date.now();
+      return this._sendJson(res, 200, { ok: true, exists: true, unlocked: true });
+    }
+
+    // Zero-Storage Direct Telegram Chat Media Preview (0 GB added to Cloud!)
+    if (p === '/api/chats/preview' && req.method === 'POST') {
+      if (!this.state.tg) return this._sendJson(res, 503, { ok: false, error: 'Not connected to Telegram yet.' });
+      const body = await this._readJson(req);
+      const items = await this.state.tg.previewChatMedia(body.ref, Math.min(120, Number(body.limit) || 80));
+      return this._sendJson(res, 200, { ok: true, items });
+    }
+
+    // Zero-Storage Direct Telegram Chat Stream (supports HTTP Range + VLC!)
+    if (p === '/api/chats/stream' && (req.method === 'GET' || req.method === 'HEAD')) {
+      if (!this.state.tg) return this._sendJson(res, 503, { ok: false, error: 'Not connected to Telegram yet.' });
+      let chatRef;
+      try { chatRef = JSON.parse(urlObj.searchParams.get('chat') || ''); } catch { return this._sendJson(res, 400, { ok: false, error: 'Invalid chat ref.' }); }
+      const msgId = Number(urlObj.searchParams.get('msgId')) || 0;
+      const size = Number(urlObj.searchParams.get('size')) || 0;
+      const mime = urlObj.searchParams.get('mime') || 'application/octet-stream';
+      const thumb = urlObj.searchParams.get('thumb') || undefined;
+      if (!msgId) return this._sendJson(res, 400, { ok: false, error: 'Missing msgId.' });
+      let start = 0;
+      let end = size > 0 ? size - 1 : 0;
+      let status = 200;
+      const range = req.headers.range;
+      if (range && size > 0) {
+        const m = /bytes=(\d*)-(\d*)/.exec(range);
+        if (m) {
+          if (m[1] === '') start = Math.max(size - Number(m[2]), 0);
+          else { start = Number(m[1]); if (m[2] !== '') end = Math.min(Number(m[2]), size - 1); }
+          if (start >= size || start > end) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }); return res.end(); }
+          status = 206;
+        }
+      }
+      const headers = {
+        'Content-Type': mime,
+        'Content-Length': size > 0 ? (end - start + 1) : 0,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-store',
+      };
+      if (status === 206) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+      res.writeHead(status, headers);
+      if (req.method === 'HEAD' || size === 0) return res.end();
+      let aborted = false;
+      const isAborted = () => aborted || res.destroyed || res.writableEnded;
+      req.on('close', () => { aborted = true; });
+      res.on('close', () => { aborted = true; });
+      const part = { msgId, size, chat: chatRef, ...(thumb ? { thumb } : {}) };
+      try {
+        for await (const buf of this.state.tg.readPlainRange(part, start, end, isAborted, true)) {
+          if (isAborted()) break;
+          if (!res.write(buf)) {
+            await new Promise((r) => { const ok = () => { res.off('drain', ok); res.off('close', ok); r(); }; res.on('drain', ok); res.on('close', ok); });
+          }
+        }
+        if (!res.writableEnded) res.end();
+      } catch (e) {
+        if (!isAborted() && !res.destroyed) res.destroy(e);
+      }
+      return;
+    }
+
+    // Open video/audio directly in VLC (Drive file OR zero-storage direct chat stream!)
+    if (p === '/api/files/vlc' && req.method === 'POST') {
+      const body = await this._readJson(req);
+      if (body.streamUrl && String(body.streamUrl).startsWith('/api/chats/stream?')) {
+        const directUrl = `http://127.0.0.1:${this.port}${body.streamUrl}&token=${encodeURIComponent(this.token)}`;
+        const resVlc = openInVlc(directUrl, String(body.title || 'Telegram Stream'));
+        return this._sendJson(res, 200, { ok: true, data: resVlc });
+      }
+      const filePath = norm(body.path || '');
+      const node = this.state.index.get(filePath);
+      if (!node || node.type !== 'file') {
+        return this._sendJson(res, 404, { ok: false, error: 'File not found.' });
+      }
+      const streamUrl = `http://127.0.0.1:${this.port}/api/file?path=${encodeURIComponent(filePath)}&token=${encodeURIComponent(this.token)}`;
+      const resVlc = openInVlc(streamUrl, baseOf(filePath));
+      return this._sendJson(res, 200, { ok: true, data: resVlc });
+    }
+
+    // Transfer Pause / Resume & Strict Order Queue Settings
+    if (p === '/api/transfer/pause' && req.method === 'POST') {
+      const body = await this._readJson(req);
+      const ok = this.state.pcUpload.pauseTransfer(String(body.id || ''));
+      return this._sendJson(res, ok ? 200 : 404, { ok });
+    }
+    if (p === '/api/transfer/resume' && req.method === 'POST') {
+      const body = await this._readJson(req);
+      const ok = this.state.pcUpload.resumeTransfer(String(body.id || ''));
+      return this._sendJson(res, ok ? 200 : 404, { ok });
+    }
+    if (p === '/api/queue/settings' && req.method === 'POST') {
+      const body = await this._readJson(req);
+      const strictOrder = this.state.pcUpload.setStrictOrder(!!body.strictOrder);
+      return this._sendJson(res, 200, { ok: true, data: { strictOrder } });
+    }
+
+    // Remote URL Upload (streams straight to Telegram, SSRF-protected)
+    if (p === '/api/upload/url' && req.method === 'POST') {
+      const body = await this._readJson(req);
+      const result = await startUrlUpload(this.state, {
+        url: String(body.url || '').trim(),
+        destDir: norm(body.destDir || '/'),
+        fileName: String(body.fileName || ''),
+      });
+      return this._sendJson(res, 200, { ok: true, data: result });
+    }
+
+    // In-App ZIP / 7z Extract (to PC folder OR back into TeleStore Cloud)
+    if (p === '/api/files/extract' && req.method === 'POST') {
+      const body = await this._readJson(req);
+      const result = await extractArchive(this.state, {
+        filePath: String(body.path || ''),
+        mode: body.mode === 'cloud' ? 'cloud' : 'pc',
+      });
+      return this._sendJson(res, 200, { ok: true, data: result });
+    }
+
     // Settings
     if (p === '/api/settings' && req.method === 'POST') {
       const body = await this._readJson(req);
@@ -353,6 +587,13 @@ class ApiServer {
     // Filesystem Listing / Search / Recent / Starred
     if (p === '/api/list' && req.method === 'GET') {
       const dir = norm(urlObj.searchParams.get('path') || '/');
+      if (isPrivateVaultPath(dir)) {
+        const hasPass = !!(this.state.index.meta.privateVault && this.state.index.meta.privateVault.hash);
+        if (!this.isVaultUnlocked()) {
+          return this._sendJson(res, 423, { ok: false, locked: true, exists: hasPass, error: hasPass ? 'Private Vault is locked.' : 'Set a password for Private Vault.' });
+        }
+        this.touchVault();
+      }
       const rawItems = this.state.index.list(dir);
       if (this.state.tg && this.state.tg.peer) {
         this.state.tg.prefetchMessages(rawItems.filter((n) => n.type === 'file')).catch(() => {});
@@ -369,7 +610,9 @@ class ApiServer {
       const q = urlObj.searchParams.get('q') || '';
       const category = urlObj.searchParams.get('category') || 'all';
       const starredOnly = urlObj.searchParams.get('starred') === '1';
-      const items = this.state.index.search(q, { category, starredOnly }).map((n) => ({
+      const items = this.state.index.search(q, { category, starredOnly })
+        .filter((n) => !isPrivateVaultPath(n.path) || this.isVaultUnlocked())
+        .map((n) => ({
         ...n,
         name: baseOf(n.path),
         size: n.type === 'dir' ? this.state.index.folderSize(n.path) : n.size,
@@ -400,11 +643,23 @@ class ApiServer {
     }
     if (p === '/api/move' && req.method === 'POST') {
       const body = await this._readJson(req);
+      if ((isPrivateVaultPath(body.from) || isPrivateVaultPath(body.to)) && !this.isVaultUnlocked()) {
+        return this._sendJson(res, 423, { ok: false, locked: true, error: 'Unlock Private Vault first.' });
+      }
       const orphans = this.state.index.move(body.from, body.to, body.overwrite !== false);
       if (orphans.length) this.state.deleteOrphans(orphans).catch(() => {});
       if (this.state.folders) this.state.folders.onFolderMoved(body.from, body.to).catch(() => {});
       this.state.scheduleBackup();
       return this._sendJson(res, 200, { ok: true });
+    }
+    if (p === '/api/copy' && req.method === 'POST') {
+      const body = await this._readJson(req);
+      if ((isPrivateVaultPath(body.from) || isPrivateVaultPath(body.to)) && !this.isVaultUnlocked()) {
+        return this._sendJson(res, 423, { ok: false, locked: true, error: 'Unlock Private Vault first.' });
+      }
+      const copied = this.state.index.copy(body.from, body.to);
+      this.state.scheduleBackup();
+      return this._sendJson(res, 200, { ok: true, copied });
     }
     if (p === '/api/star' && req.method === 'POST') {
       const body = await this._readJson(req);
@@ -480,17 +735,30 @@ class ApiServer {
         return this._sendJson(res, 503, { ok: false, error: 'Not connected to Telegram yet.' });
       }
       const body = await this._readJson(req);
+      const destFolder = norm(body.destFolder || '/Telegram');
+      if (isPrivateVaultPath(destFolder)) {
+        const meta = this.state.index.meta.privateVault;
+        if (!meta || !meta.hash) {
+          return this._sendJson(res, 423, { ok: false, locked: true, error: 'Set a Private Vault password first before syncing into Private Vault.' });
+        }
+        const provided = String(body.vaultPassword || '');
+        if (!this.isVaultUnlocked() && !verifyVaultPassword(provided, meta)) {
+          return this._sendJson(res, 403, { ok: false, locked: true, error: 'Incorrect Private Vault password.' });
+        }
+        this.privateVaultUnlocked = true;
+        this.privateVaultUnlockAt = Date.now();
+      }
       const selected = Array.isArray(body.chats) ? body.chats : [];
       let totalAdded = 0;
       for (const chat of selected) {
         try {
-          totalAdded += await this.state.tg.syncChatMedia(chat, this.state.index);
+          totalAdded += await this.state.tg.syncChatMedia(chat, this.state.index, { targetBase: destFolder });
         } catch (e) {
           this.log(`Chat sync error (${chat.title}):`, e.message);
         }
       }
       if (totalAdded > 0) this.state.scheduleBackup();
-      return this._sendJson(res, 200, { ok: true, added: totalAdded });
+      return this._sendJson(res, 200, { ok: true, added: totalAdded, destFolder });
     }
 
     // Stream entire folder as a single .zip download (zero temp disk!)
@@ -720,6 +988,12 @@ class ApiServer {
       const e = new Error('File not found');
       e.code = 'ENOENT';
       throw e;
+    }
+    if (isPrivateVaultPath(targetPath)) {
+      if (!this.isVaultUnlocked()) {
+        return this._sendJson(res, 423, { ok: false, locked: true, error: 'Private Vault is locked.' });
+      }
+      this.touchVault();
     }
     // Track recent access for the Recent view (only on full/start reads)
     if (!req.headers.range || String(req.headers.range).startsWith('bytes=0-')) {

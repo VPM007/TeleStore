@@ -16,7 +16,7 @@
 const http = require('http');
 const path = require('path');
 const crypto = require('crypto');
-const { norm, parentOf, baseOf } = require('./index-store');
+const { norm, parentOf, baseOf, isPrivateVaultPath } = require('./index-store');
 const { FREE_MAX_PART_BYTES, PREMIUM_MAX_PART_BYTES } = require('./telegram');
 const { safeEqual } = require('./api');
 
@@ -163,6 +163,10 @@ class WebDavServer {
 
   async _propfind(req, res, p) {
     await this._readBody(req);
+    if (isPrivateVaultPath(p)) {
+      res.writeHead(403);
+      return res.end('Private Vault is accessible only inside TeleStore with your password.');
+    }
     const node = this.state.index.get(p);
     if (!node) {
       res.writeHead(404);
@@ -172,12 +176,13 @@ class WebDavServer {
     let xml = '<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">';
     xml += this._propXml(node);
     if (depth > 0 && node.type === 'dir') {
-      const children = this.state.index.list(p);
+      const children = this.state.index.list(p).filter((c) => !isPrivateVaultPath(c.path));
       for (const child of children) {
         xml += this._propXml(child);
       }
-      if (this.state.tg && this.state.tg.peer) {
-        this.state.tg.prefetchMessages(children.filter((n) => n.type === 'file')).catch(() => {});
+      // Never trigger background MTProto prefetches while uploads are active (keeps Explorer instant!)
+      if (this.state.tg && this.state.tg.peer && this.state.transfers.size === 0) {
+        this.state.tg.prefetchMessages(children.filter((n) => n.type === 'file').slice(0, 40)).catch(() => {});
       }
     }
     xml += '</D:multistatus>';
@@ -199,6 +204,10 @@ class WebDavServer {
   }
 
   async _get(req, res, p) {
+    if (isPrivateVaultPath(p)) {
+      res.writeHead(403);
+      return res.end('Private Vault is password-protected. Open it inside TeleStore.');
+    }
     const node = this.state.index.get(p);
     if (!node) {
       res.writeHead(404);
@@ -253,10 +262,14 @@ class WebDavServer {
 
     const transfer = this.state.trackTransfer('download', baseOf(node.path), end - start + 1);
     let aborted = false;
-    res.on('close', () => { aborted = true; });
+    const isAborted = () => aborted || res.destroyed || res.writableEnded;
+    const onAbort = () => { aborted = true; };
+    req.on('close', onAbort);
+    res.on('close', onAbort);
+    res.on('error', onAbort);
     try {
-      for await (const buf of this.state.tg.readFileRange(node.parts || [], start, end)) {
-        if (aborted) break;
+      for await (const buf of this.state.tg.readFileRange(node.parts || [], start, end, isAborted)) {
+        if (isAborted()) break;
         transfer.done += buf.length;
         this.state.emitThrottled();
         if (!res.write(buf)) {
@@ -267,11 +280,16 @@ class WebDavServer {
           });
         }
       }
-      res.end();
+      if (!res.writableEnded) res.end();
     } catch (e) {
-      this.log('[WebDAV] Read failed:', node.path, e.message);
-      res.destroy(e);
+      if (!isAborted()) {
+        this.log('[WebDAV] Read failed:', node.path, e.message);
+        if (!res.destroyed) res.destroy(e);
+      }
     } finally {
+      req.off('close', onAbort);
+      res.off('close', onAbort);
+      res.off('error', onAbort);
       this.state.finishTransfer(transfer);
     }
   }

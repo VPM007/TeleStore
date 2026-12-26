@@ -20,6 +20,8 @@ const { ApiServer } = require('./src/api');
 const { WebDavServer } = require('./src/webdav');
 const { DriveMounter } = require('./src/mount');
 const { LanShareServer } = require('./src/lan-share');
+const { ResumableUploadStore } = require('./src/resumable-upload');
+const { PcUploadManager, findVlcPath, openInVlc } = require('./src/pc-upload');
 const tsCrypto = require('./src/crypto');
 
 const DEFAULT_PORT = Number(process.env.TELESTORE_PORT) || 48123;
@@ -83,6 +85,9 @@ class TeleStoreApp {
       log: this.log,
     });
     this.mounter.onChange = () => this.emitThrottled();
+    this.resumable = new ResumableUploadStore(this.config.dataDir);
+    this.pcUpload = new PcUploadManager(this);
+    this.vlcAvailable = !!findVlcPath();
     // Single private channel mode: all folders store cleanly in the one main channel
     // while keeping full multi-folder virtual structure in index.json!
     this.folders = null;
@@ -116,11 +121,15 @@ class TeleStoreApp {
       sessionStats: this.sessionStats,
       settings: {
         autoStart: !!this.config.data.autoStart,
-        partSizeMB: Number(this.config.data.partSizeMB) || 1900,
+        partSizeMB: Number(this.config.data.partSizeMB) || 512,
         premiumAccount: !!this.config.data.premiumAccount,
         cacheLimitMB: Number(this.config.data.cacheLimitMB) || 1024,
         encryptUploads: !!this.config.data.encryptUploads,
       },
+      flood: this.tg && typeof this.tg.floodSummary === 'function' ? this.tg.floodSummary() : null,
+      partialUploads: this.resumable ? this.resumable.list() : [],
+      pcQueue: this.pcUpload ? this.pcUpload.queueInfo() : { working: false, pending: 0, pendingBytes: 0 },
+      vlcAvailable: !!this.vlcAvailable,
       vault: {
         exists: !!vault,
         unlocked,
@@ -138,7 +147,7 @@ class TeleStoreApp {
     this._emitTimer = setTimeout(() => {
       this._emitTimer = null;
       if (this.api) this.api.broadcast('state', this.snapshot());
-    }, 150);
+    }, 600);
     if (this._emitTimer.unref) this._emitTimer.unref();
   }
 
@@ -255,6 +264,7 @@ class TeleStoreApp {
     this.status = 'connected';
     this.lastError = '';
     this._startBackgroundSync();
+    if (this.pcUpload) this.pcUpload.resumePendingOnStartup();
     this.emitThrottled();
     // Auto-mount Windows drive (T:\) automatically on startup/reconnect!
     if (this.config.data.autoMount !== false && this.mounter.hasRclone()) {
@@ -443,17 +453,32 @@ class TeleStoreApp {
 
   async syncWithCloud() {
     if (!this.tg || !this.tg.peer) return false;
+    let changed = false;
     const remote = await this.tg.findLatestIndex(this.config.data.lastBackupMsgId);
-    if (!remote || remote.same) return false;
-    const { json, sameAsRemote } = mergeIndices(this._readBase(), this.index.toJSON(), remote.data);
-    this.index.fromJSON(json);
-    this.index.saveNow();
-    this._writeBase(remote.data);
-    this.config.save({ lastBackupMsgId: remote.msgId });
-    if (!sameAsRemote) this.scheduleBackup();
-    this.log(`Synced index with Telegram (${this.index.stats().files} files).`);
-    this.emitThrottled();
-    return true;
+    if (remote && !remote.same) {
+      const { json, sameAsRemote } = mergeIndices(this._readBase(), this.index.toJSON(), remote.data);
+      this.index.fromJSON(json);
+      this.index.saveNow();
+      this._writeBase(remote.data);
+      this.config.save({ lastBackupMsgId: remote.msgId });
+      if (!sameAsRemote) this.scheduleBackup();
+      this.log(`Synced index with Telegram (${this.index.stats().files} files).`);
+      changed = true;
+    }
+    // Bidirectional sync: discover new files uploaded directly by Android app in the same private channel!
+    try {
+      const addedMobile = await this.tg.importNewChannelMessages(this.index, 200);
+      if (addedMobile > 0) {
+        this.index.saveNow();
+        this.scheduleBackup();
+        this.log(`[Mobile Sync] Imported ${addedMobile} new file(s) uploaded from Android/Telegram!`);
+        changed = true;
+      }
+    } catch (e) {
+      this.log('[Mobile Sync] Warning:', e.message);
+    }
+    if (changed) this.emitThrottled();
+    return changed;
   }
 
   scheduleBackup() {
@@ -576,6 +601,7 @@ class TeleStoreApp {
     } catch {}
     if (this.webdav) await this.webdav.close().catch(() => {});
     try {
+      if (this.resumable) this.resumable.flush();
       this.index.saveNow();
     } catch {}
     if (this.tg) await this.tg.disconnect().catch(() => {});
@@ -595,6 +621,14 @@ if (require.main === module) {
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+  // Global crash immunity: log unexpected socket/MTProto errors instead of killing active uploads
+  process.on('uncaughtException', (err) => {
+    try { app.log('[Safety] Uncaught exception prevented crash:', err && err.message || err); } catch {}
+  });
+  process.on('unhandledRejection', (reason) => {
+    const msg = reason && reason.message ? reason.message : String(reason || '');
+    try { app.log('[Safety] Unhandled rejection prevented crash:', msg); } catch {}
+  });
 }
 
 module.exports = { TeleStoreApp };

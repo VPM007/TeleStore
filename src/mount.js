@@ -10,8 +10,48 @@
  */
 
 const { spawn, execFile } = require('child_process');
+const http = require('http');
+const net = require('net');
 const fs = require('fs');
 const path = require('path');
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const port = srv.address().port;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+function rcPost(port, method, body = {}) {
+  return new Promise((resolve, reject) => {
+    if (!port) return reject(new Error('RC not active'));
+    const data = JSON.stringify(body);
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: '/' + method,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) },
+      timeout: 2500,
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
+        catch { resolve({}); }
+      });
+    });
+    req.on('error', reject);
+    req.on('timeout', () => { req.destroy(); reject(new Error('RC timeout')); });
+    req.write(data);
+    req.end();
+  });
+}
 
 function winfspInstalled() {
   const candidates = [
@@ -54,7 +94,54 @@ class DriveMounter {
     this.log = log || (() => {});
     this.proc = null;
     this.letter = null;
+    this.rcPort = 0;
     this.onChange = () => {};
+  }
+
+  async rcQueue() {
+    if (!this.letter || !this.rcPort) return null;
+    try {
+      const q = await rcPost(this.rcPort, 'vfs/queue');
+      const items = Array.isArray(q.queue) ? q.queue : [];
+      let totalBytes = 0;
+      let uploading = 0;
+      for (const it of items) {
+        totalBytes += Number(it.size) || 0;
+        if (it.uploading) uploading++;
+      }
+      return {
+        total: items.length,
+        uploading,
+        pending: Math.max(0, items.length - uploading),
+        totalBytes,
+        items: items.slice(0, 50).map((it) => ({
+          name: path.basename(String(it.name || '')),
+          size: Number(it.size) || 0,
+          uploading: !!it.uploading,
+          tries: Number(it.tries) || 0,
+          expiry: Number(it.expiry) || 0,
+        })),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async boostQueue() {
+    if (!this.letter || !this.rcPort) return { ok: false, kicked: 0 };
+    const q = await rcPost(this.rcPort, 'vfs/queue');
+    const items = Array.isArray(q.queue) ? q.queue : [];
+    let kicked = 0;
+    for (const it of items) {
+      if (!it.uploading && it.id !== undefined) {
+        try {
+          await rcPost(this.rcPort, 'vfs/queue-set-expiry', { id: it.id, expiry: 0, relative: true });
+          kicked++;
+        } catch {}
+      }
+    }
+    if (kicked > 0) this.log(`[rclone RC] Flushed ${kicked} queued upload(s) immediately.`);
+    return { ok: true, kicked };
   }
 
   hasRclone() {
@@ -95,6 +182,7 @@ class DriveMounter {
 
     const tmpDir = path.join(this.cacheDir, 'tmp');
     fs.mkdirSync(tmpDir, { recursive: true });
+    this.rcPort = await getFreePort().catch(() => 0);
 
     const args = [
       'mount', ':webdav:', `${letter}:`,
@@ -102,19 +190,23 @@ class DriveMounter {
       `--webdav-bearer-token=${token}`,
       '--webdav-vendor=other',
       `--temp-dir=${tmpDir}`,
+      ...(this.rcPort ? ['--rc', `--rc-addr=127.0.0.1:${this.rcPort}`, '--rc-no-auth'] : []),
       '--vfs-cache-mode=writes', // Required for Windows Explorer large/seeking writes (4 GB, 10 GB, 50 GB+!)
       '--vfs-write-back=2s',
       '--vfs-cache-max-size=20G',
       '--vfs-cache-max-age=10m',
-      '--vfs-read-chunk-size=16M',
-      '--vfs-read-chunk-size-limit=256M',
-      '--buffer-size=2M',
-      '--dir-cache-time=10s',
+      '--vfs-read-chunk-size=4M',
+      '--vfs-read-chunk-size-limit=64M',
+      '--vfs-fast-fingerprint',
+      '--buffer-size=1M',
+      '--dir-cache-time=5m',
+      '--attr-timeout=30s',
       '--poll-interval=0',
-      '--timeout=2h',
-      '--contimeout=30s',
-      '--low-level-retries=20',
-      '--transfers=4', // 4 parallel files for faster bulk folder uploads!
+      '--timeout=25s',
+      '--contimeout=10s',
+      '--low-level-retries=3',
+      '--retries=2',
+      '--transfers=2', // 2 parallel files prevents starving Explorer & UI on large 4 GB zips
       `--cache-dir=${this.cacheDir}`,
       `--volname=${label}`,
       '-o', 'FileSystemName=NTFS', // Required so Windows Explorer allows files >= 4 GB (no FAT32-style block!)
@@ -149,6 +241,7 @@ class DriveMounter {
       if (this.proc === proc) {
         this.proc = null;
         this.letter = null;
+        this.rcPort = 0;
         this.onChange();
       }
     });

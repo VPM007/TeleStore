@@ -15,6 +15,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { atomicWriteSync } = require('./config-store');
 
 function norm(p) {
@@ -203,15 +204,84 @@ class IndexStore {
   }
 
   recent(limit = 50) {
+    const clearedAt = Number(this.meta.recentClearedAt) || 0;
     const files = [];
     for (const node of this.nodes.values()) {
-      if (node.type === 'file' && !node.trashedAt) files.push(node);
+      if (node.type !== 'file' || node.trashedAt) continue;
+      if (isPrivateVaultPath(node.path)) continue; // Zero Private Vault leaks!
+      const ts = Number(node.lastAccessed) || 0;
+      if (clearedAt > 0 && ts <= clearedAt) continue;
+      if (ts > 0 || clearedAt === 0) files.push(node);
     }
     files.sort((a, b) => (b.lastAccessed || b.mtime || 0) - (a.lastAccessed || a.mtime || 0));
     return files.slice(0, limit);
   }
 
+  clearRecent() {
+    for (const node of this.nodes.values()) {
+      if (node.lastAccessed) delete node.lastAccessed;
+    }
+    this.meta.recentClearedAt = Date.now();
+    this.changed();
+  }
+
+  /**
+   * Instant zero-bandwidth metadata copy (file OR entire folder tree).
+   * Shares existing Telegram message refs — deletion-safe via usedTags().
+   */
+  copy(fromPath, toPath) {
+    const src = norm(fromPath);
+    const dst = norm(toPath);
+    if (src === '/' || dst === '/' || src === dst) {
+      throw new Error('Invalid copy destination.');
+    }
+    const srcNode = this.get(src);
+    if (!srcNode) throw new Error('Source not found.');
+    if (srcNode.type === 'dir' && dst.startsWith(src + '/')) {
+      throw new Error('Cannot copy a folder into itself.');
+    }
+    const now = Date.now();
+    if (srcNode.type === 'file') {
+      this.mkdirp(parentOf(dst));
+      this.nodes.set(dst, {
+        ...srcNode,
+        path: dst,
+        parts: Array.isArray(srcNode.parts) ? srcNode.parts.map((pt) => ({ ...pt })) : [],
+        ctime: now,
+        mtime: now,
+      });
+      this.changed();
+      return 1;
+    }
+    const prefix = src + '/';
+    const toClone = [];
+    for (const [k, v] of this.nodes.entries()) {
+      if (k === src || k.startsWith(prefix)) toClone.push([k, v]);
+    }
+    this.mkdirp(dst);
+    let count = 0;
+    for (const [k, v] of toClone) {
+      const target = k === src ? dst : norm(dst + k.slice(src.length));
+      if (v.type === 'dir') {
+        this.mkdirp(target);
+      } else {
+        this.mkdirp(parentOf(target));
+        this.nodes.set(target, {
+          ...v,
+          path: target,
+          parts: Array.isArray(v.parts) ? v.parts.map((pt) => ({ ...pt })) : [],
+          ctime: now,
+          mtime: now,
+        });
+        count++;
+      }
+    }
+    this.changed();
+    return count;
+  }
+
   touchAccessed(nodePath) {
+    if (isPrivateVaultPath(nodePath)) return; // Never record Private Vault items in Recent!
     const node = this.get(nodePath);
     if (!node || node.type !== 'file') return;
     node.lastAccessed = Date.now();
@@ -357,7 +427,7 @@ class IndexStore {
     return this.nodes.get(np);
   }
 
-  putFile(filePath, { size, parts, mime, encrypted, starred, mtime, plainSize }) {
+  putFile(filePath, { size, parts, mime, encrypted, starred, mtime, plainSize, fp }) {
     const np = norm(filePath);
     if (np === '/') {
       const err = new Error('Cannot overwrite root directory');
@@ -383,10 +453,22 @@ class IndexStore {
       starred: starred !== undefined ? !!starred : !!(existing && existing.starred),
       ctime: existing ? existing.ctime || now : now,
       mtime: mtime || now,
+      ...(fp ? { fp: String(fp) } : (existing && existing.fp ? { fp: existing.fp } : {})),
     };
     this.nodes.set(np, node);
     this.changed();
     return oldParts;
+  }
+
+  /** Fast duplicate lookup by exact byte size + SHA-256 head/tail fingerprint. */
+  findByFingerprint(size, fp) {
+    if (!fp || !Number.isFinite(size)) return null;
+    for (const n of this.nodes.values()) {
+      if (n.type === 'file' && !n.encrypted && n.size === size && n.fp === fp && Array.isArray(n.parts) && n.parts.length > 0) {
+        return n;
+      }
+    }
+    return null;
   }
 
   toggleStar(nodePath) {
@@ -620,4 +702,29 @@ function mergeIndices(baseJson, localJson, remoteJson) {
   };
 }
 
-module.exports = { IndexStore, norm, parentOf, baseOf, partTag, detectCategory, mergeIndices, DEFAULT_FOLDERS };
+const PRIVATE_VAULT_ROOT = '/Private Vault';
+
+function isPrivateVaultPath(p) {
+  const n = norm(p || '/');
+  return n === PRIVATE_VAULT_ROOT || n.startsWith(PRIVATE_VAULT_ROOT + '/');
+}
+
+function hashVaultPassword(password, saltHex) {
+  const salt = saltHex || crypto.randomBytes(16).toString('hex');
+  const hash = crypto.pbkdf2Sync(String(password), salt, 100000, 32, 'sha256').toString('hex');
+  return { algo: 'pbkdf2-sha256', iter: 100000, salt, hash };
+}
+
+function verifyVaultPassword(password, vaultObj) {
+  if (!vaultObj || !vaultObj.salt || !vaultObj.hash) return false;
+  const iter = Number(vaultObj.iter) || 100000;
+  const candidate = crypto.pbkdf2Sync(String(password), String(vaultObj.salt), iter, 32, 'sha256');
+  const expected = Buffer.from(String(vaultObj.hash), 'hex');
+  if (candidate.length !== expected.length) return false;
+  return crypto.timingSafeEqual(candidate, expected);
+}
+
+module.exports = {
+  IndexStore, norm, parentOf, baseOf, partTag, detectCategory, mergeIndices, DEFAULT_FOLDERS,
+  PRIVATE_VAULT_ROOT, isPrivateVaultPath, hashVaultPassword, verifyVaultPassword,
+};

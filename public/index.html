@@ -128,8 +128,26 @@
       </div>
 
       <div class="cartao">
-        <h2>Transfers</h2>
+        <div class="linha" style="justify-content:space-between">
+          <h2 style="margin:0">Transfers</h2>
+          <div class="acoes">
+            <label class="dica" style="display:flex;align-items:center;gap:6px;cursor:pointer" title="Upload queued files strictly one at a time in exact FIFO order">
+              <input type="checkbox" id="chkStrictOrder" /> Strict Order
+            </label>
+            <button class="sec sm oculto" id="btBoostQueue" title="Start queued drive uploads immediately">Flush Queue</button>
+          </div>
+        </div>
+        <p class="dica oculto" id="floodBanner" style="margin:6px 0;color:#f59e0b"></p>
+        <p class="dica oculto" id="rcQueueText" style="margin:6px 0;color:var(--azul)"></p>
+        <p class="dica oculto" id="partialResumeText" style="margin:6px 0;color:#22c55e"></p>
         <p class="dica oculto" id="sessionSummary" style="margin-bottom:8px;color:var(--azul)"></p>
+        <div id="folderBatchCard" class="oculto" style="background:var(--painel2);border:1px solid #2aabee55;border-radius:10px;padding:10px 12px;margin-bottom:10px">
+          <div class="linha" style="justify-content:space-between;margin-bottom:6px">
+            <b id="batchTitle" style="font-size:13px">Folder Upload</b>
+            <span id="batchStats" class="dica" style="color:var(--azul-claro)">0%</span>
+          </div>
+          <div class="barra" style="height:10px"><i id="batchBar" style="width:0%;transition:width .35s ease;background:linear-gradient(90deg,#2aabee,#4fdc7c)"></i></div>
+        </div>
         <div id="atividade" class="atividade"><p class="vazio">No transfers right now.</p></div>
       </div>
 
@@ -144,49 +162,96 @@
         <p class="dica">Clears only temporary cached previews on your PC. Nothing on Telegram Cloud is ever deleted. Set limit to <b>0 MB</b> in Options for pure online streaming (zero disk cache).</p>
       </div>
 
+      <div class="cartao">
+        <div class="linha" style="justify-content:space-between">
+          <h2 style="margin:0">Recent Photos</h2>
+          <button class="sec sm" id="btOpenPhotos">View all Photos →</button>
+        </div>
+        <div id="homePhotosStrip" class="photos-strip"><p class="vazio">Loading photos…</p></div>
+      </div>
+
       <div class="aviso oculto" id="avisoWinfsp">
         The <b>WinFsp</b> component is missing: install WinFsp from <b>winfsp.dev</b> to mount TeleStore as a Windows drive letter.
       </div>
     </section>
 
-    <!-- Lightweight Files Browser -->
+    <!-- Explorer-Style Files Browser (Left Sidebar + Right Pane) -->
     <section id="telaArquivos" class="tela oculto">
       <div class="linha" style="justify-content:space-between">
         <h1>Files</h1>
         <div class="acoes">
-          <button class="prim sm" id="btUpload">Upload files</button>
+          <button class="prim sm" id="btPcFiles" title="Zero temp copy · Dedup · 512 KiB resumable">Upload from PC</button>
+          <button class="sec sm" id="btPcFolder" title="Upload an entire folder straight from disk (resumable)">Upload folder</button>
+          <button class="sec sm" id="btUrlUpload" title="Stream any direct HTTP/HTTPS URL straight to Telegram">From URL</button>
+          <button class="sec sm" id="btUpload">Browser upload</button>
           <input type="file" id="fileInput" multiple hidden />
           <button class="sec sm" id="btNovaPasta">New folder</button>
+          <button class="sec sm oculto" id="btPasteHere" title="Move or copy item here (0 B uploaded)">Paste Here</button>
           <button class="sec sm" id="btSyncNow">Sync now</button>
+          <button class="sec sm oculto" id="btClearRecent">Clear Recent</button>
+          <button class="sec sm oculto" id="btLockVault">Lock</button>
           <button class="perigo sm oculto" id="btEmptyTrash">Empty Recycle Bin</button>
         </div>
       </div>
-      <div class="subtabs" id="fileSubtabs">
-        <button class="subtab ativo" data-view="drive">My Drive</button>
-        <button class="subtab" data-view="recent">Recent</button>
-        <button class="subtab" data-view="starred">Starred</button>
-        <button class="subtab" data-view="trash">Recycle Bin <span id="trashBadge"></span></button>
-      </div>
-      <div class="cartao">
-        <div class="linha">
-          <div class="crumbs" id="breadcrumbs"></div>
-          <span class="dica" id="folderCountBadge" style="margin-left:8px;white-space:nowrap"></span>
-          <input id="searchInput" placeholder="Search files..." style="max-width:260px;margin-left:auto" />
+      <div class="explorer-shell">
+        <aside class="explorer-sidebar" id="fileSubtabs">
+          <button class="side-item ativo" data-view="drive">📁 My Drive</button>
+          <button class="side-item" data-view="recent">🕘 Recent</button>
+          <button class="side-item" data-view="starred">★ Starred</button>
+          <button class="side-item" data-view="photos">🖼 Photos</button>
+          <button class="side-item" data-view="trash">🗑 Recycle Bin <span id="trashBadge"></span></button>
+        </aside>
+        <div class="cartao explorer-main">
+          <div class="linha" style="flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            <div class="crumbs" id="breadcrumbs"></div>
+            <span class="dica" id="folderCountBadge" style="margin-left:4px;white-space:nowrap"></span>
+            <div class="acoes" style="margin-left:auto;gap:6px">
+              <select id="sortSelect" title="Sort files and folders" style="padding:5px 8px;border-radius:8px;background:var(--painel2);color:var(--texto);border:1px solid var(--borda)">
+                <option value="name-asc">Name (A–Z)</option>
+                <option value="name-desc">Name (Z–A)</option>
+                <option value="date-desc">Date (Newest)</option>
+                <option value="date-asc">Date (Oldest)</option>
+                <option value="size-desc">Size (Largest)</option>
+                <option value="size-asc">Size (Smallest)</option>
+                <option value="type-asc">Type / Ext</option>
+              </select>
+              <div class="view-switcher" id="viewSwitcher">
+                <button class="sec sm" data-vmode="list" title="List view">List</button>
+                <button class="sec sm" data-vmode="details" title="Details view">Details</button>
+                <button class="sec sm" data-vmode="grid" title="Grid / Icons view">Grid</button>
+              </div>
+              <input id="searchInput" placeholder="Search files..." style="max-width:200px" />
+            </div>
+          </div>
+          <div class="file-list" id="fileList"><p class="vazio">Loading...</p></div>
         </div>
-        <div class="file-list" id="fileList"><p class="vazio">Loading...</p></div>
       </div>
     </section>
 
-    <!-- Sync Existing Telegram Chats Tab -->
+    <!-- Sync or Direct-Stream Existing Telegram Chats Tab -->
     <section id="telaSync" class="tela oculto">
-      <h1>Sync Existing Chats</h1>
-      <p class="sub">Import photos, videos, music, and documents from your existing Telegram chats into <b>/Telegram/&lt;Chat Name&gt;/</b> without re-uploading anything.</p>
+      <h1>Telegram Chats (Stream or Sync)</h1>
+      <p class="sub">Use <b>Stream (0 GB)</b> to watch/view videos &amp; photos directly from any Telegram chat <b>without storing them in your cloud drive</b> — or select chats and click Sync to index them under <b>/Telegram/</b>.</p>
       <div class="cartao">
-        <div class="acoes" style="justify-content:space-between">
-          <button class="sec sm" id="btLoadChats">Load Telegram Chats</button>
-          <button class="prim sm" id="btSyncChats">Sync Selected Chats</button>
+        <div class="linha" style="justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div class="acoes">
+            <button class="sec sm" id="btLoadChats">Load Telegram Chats</button>
+            <select id="chatDestSelect" title="Destination folder for synced chats" style="padding:5px 8px;border-radius:8px;background:var(--painel2);color:var(--texto);border:1px solid var(--borda)">
+              <option value="/Telegram">Save to: /Telegram/</option>
+              <option value="/">Save to: / (My Drive)</option>
+            </select>
+            <button class="prim sm" id="btSyncChats">Sync Selected Chats</button>
+          </div>
+          <input id="chatSearchInput" placeholder="Search chat / channel..." style="max-width:240px" />
         </div>
-        <div class="file-list" id="chatList" style="max-height:360px;overflow:auto"><p class="vazio">Click "Load Telegram Chats" to list Saved Messages, channels, and groups.</p></div>
+        <div class="file-list" id="chatList" style="max-height:280px;overflow:auto"><p class="vazio">Click "Load Telegram Chats" to list Saved Messages, channels, and groups.</p></div>
+      </div>
+      <div class="cartao oculto" id="chatStreamCard">
+        <div class="linha" style="justify-content:space-between">
+          <h2 id="chatStreamTitle" style="margin:0">Direct Stream (0 GB stored)</h2>
+          <button class="sec sm" id="btCloseChatStream">Close</button>
+        </div>
+        <div class="file-list" id="chatStreamList" style="max-height:360px;overflow:auto"><p class="vazio">Loading media…</p></div>
       </div>
     </section>
 
@@ -238,6 +303,8 @@
         <p class="dica">Private channel: <b id="nomeCanal">TeleStore Cloud</b>. Login session is encrypted with Windows DPAPI in <b>%APPDATA%\TeleStore\data</b>.</p>
         <div class="acoes">
           <button class="sec" id="btSyncOpc">Sync index from Telegram</button>
+          <button class="sec" id="btHiddenVaultOpen">Protected Folder</button>
+          <button class="sec" id="btHiddenVaultReset">Reset Folder Password</button>
           <button class="perigo" id="btSair">Sign out</button>
         </div>
       </div>
@@ -254,6 +321,9 @@
         <div class="modal-head">
           <b id="previewTitle">Preview</b>
           <div class="acoes">
+            <button class="sec sm oculto" id="btExtractPc" title="Download once & unpack archive into a PC folder">Extract to PC</button>
+            <button class="sec sm oculto" id="btExtractCloud" title="Unpack archive & upload contents back to TeleStore Cloud">Extract to Cloud</button>
+            <button class="sec sm oculto" id="btOpenVlc" title="Stream directly in VLC media player">Open in VLC</button>
             <button class="sec sm oculto" id="btCastVideo" title="Share / Cast to TV browser on same Wi-Fi">Share / Cast to TV</button>
             <a class="prim sm" id="previewDownload" href="#">Download</a>
             <button class="sec sm" id="btClosePreview">Close</button>
@@ -281,12 +351,21 @@
       </div>
     </div>
 
+    <div id="ctxMenu" class="ctx-menu oculto">
+      <button data-ctx="cut">✂ Cut (Move)</button>
+      <button data-ctx="copy">📋 Copy (0 B)</button>
+      <button data-ctx="moveto">📁 Move to…</button>
+      <button data-ctx="rename">✏ Rename</button>
+      <div class="ctx-sep"></div>
+      <button data-ctx="delete" class="ctx-danger">🗑 Delete</button>
+    </div>
+
     <div id="toast" class="toast oculto"></div>
   </main>
 
   <footer class="rodape">
     <span><b>Designed and Developed by MK</b></span>
-    <span id="versaoApp">v2.4.0</span>
+    <span id="versaoApp" title="TeleStore version" style="cursor:default;user-select:none">v2.9.0</span>
   </footer>
 
   <script src="app.js?v=9"></script>

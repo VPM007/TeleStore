@@ -6,10 +6,10 @@ const tsCrypto = require('../src/crypto');
 
 console.log('Testing >2 GB splitting & seamless Range reassembly...');
 
-// 1. 4 GB file on free account MUST split into 3 parts, each <= 1900 MiB (< 2 GB)
+// 1. 4 GB file on free account splits into 8 resumable 512 MiB parts
 const FOUR_GB = 4 * 1024 ** 3;
 const freeSplits = computePartLimits(FOUR_GB, FREE_MAX_PART_BYTES);
-assert.strictEqual(freeSplits.length, 3);
+assert.strictEqual(freeSplits.length, 8);
 for (const s of freeSplits) assert.ok(s.size <= FREE_MAX_PART_BYTES && s.size > 0);
 assert.strictEqual(freeSplits.reduce((a, b) => a + b.size, 0), FOUR_GB);
 

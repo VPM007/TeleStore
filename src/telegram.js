@@ -24,13 +24,23 @@ const CHANNEL_MARK = '#teledisco-v1'; // kept compatible with Tele2Drive private
 const INDEX_FILE_NAME = 'teledisco-indice.json';
 
 const DL_CHUNK = 1024 * 1024;          // 1 MiB (max MTProto upload.GetFile limit)
-const DL_PARALLEL = 8;                 // 8x parallel chunk download (faster retrieval!)
+const DL_PARALLEL = 4;                 // 4x parallel chunk download (prevents 1GB+ RAM spikes on multi-stream ZIP reads!)
 const UP_PART = 512 * 1024;            // 512 KiB (max MTProto upload.SaveBigFilePart)
 const UP_LARGE_THRESHOLD = 10 * 1024 * 1024; // >10 MiB uses SaveBigFilePart
-const UP_PARALLEL = 10;                // 10x parallel part upload (faster uploads!)
+const UP_PARALLEL = 5;                 // 5x steady parallel part upload per file (10x total across 2 files — avoids Telegram FloodWait loops!)
 
-const FREE_MAX_PART_BYTES = 1900 * 1024 * 1024;    // safely under Telegram's 2 GB free limit
+function withTimeout(promise, ms, label = 'operation') {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+const FREE_MAX_PART_BYTES = 512 * 1024 * 1024;     // 512 MiB default (4x faster crash recovery & resume!)
 const PREMIUM_MAX_PART_BYTES = 3900 * 1024 * 1024; // safely under Telegram's 4 GB Premium limit
+
+const RECOVERY_STEP_MS = 10 * 1000; // fast 10s step back to full speed (never crawls for minutes!)
 
 /** Compute exact plain part splits for a given total size and max part limit. */
 function computePartLimits(totalSize, maxPartBytes = FREE_MAX_PART_BYTES) {
@@ -61,11 +71,117 @@ class TelegramEngine {
       systemVersion: 'Windows',
     });
     this.client.setLogLevel('error');
+    // Disable GramJS silent FloodWait sleeping so TeleStore controls cooldown & UI display explicitly
+    try { this.client.floodSleepThreshold = 0; } catch {}
     this.peer = null;
     this._msgCache = new Map(); // cacheKey -> { msg, at }
     this._login = null;
     this.masterKey = null; // 32-byte Buffer when encryption vault is unlocked
     this.cache = cacheDir ? new DiskCache(cacheDir, cacheLimitMB * 1024 * 1024) : null;
+    this.uploadWorkers = UP_PARALLEL;
+    this.floodState = {
+      cooldownUntil: 0,
+      lastAt: 0,
+      count: 0,
+      recoverySince: 0,
+      history: [],
+      premiumCount: 0,
+      premiumUntil: 0,
+      premiumLastLog: 0,
+    };
+  }
+
+  _updateFloodRecovery() {
+    const fs = this.floodState;
+    if (!fs.recoverySince) return;
+    if (Date.now() < fs.cooldownUntil) return;
+    const step = Math.floor((Date.now() - fs.recoverySince) / RECOVERY_STEP_MS);
+    if (step >= 2) {
+      fs.recoverySince = 0;
+      if (fs.history.length && !fs.history[0].recoveredAt) {
+        fs.history[0].recoveredAt = Date.now();
+      }
+      this.log(`[Anti-Flood] Normal upload speed restored (${this.uploadWorkers} workers).`);
+    }
+  }
+
+  effectiveUploadWorkers() {
+    this._updateFloodRecovery();
+    const fs = this.floodState;
+    if (!fs.recoverySince) return this.uploadWorkers;
+    const step = Math.floor(Math.max(0, Date.now() - fs.recoverySince) / RECOVERY_STEP_MS);
+    const ladder = [3, 4, this.uploadWorkers];
+    return Math.min(this.uploadWorkers, ladder[Math.min(step, ladder.length - 1)]);
+  }
+
+  floodWaitSeconds() {
+    const rem = Math.ceil((Math.max(this.floodState.cooldownUntil, this.floodState.premiumUntil) - Date.now()) / 1000);
+    return rem > 0 ? rem : 0;
+  }
+
+  _recordFlood(seconds, { premium = false } = {}) {
+    const sec = Math.max(1, Math.min(Number(seconds) || 5, 3600));
+    const now = Date.now();
+    const fs = this.floodState;
+    if (premium) {
+      fs.premiumCount++;
+      fs.premiumUntil = Math.max(fs.premiumUntil, now + sec * 1000);
+      if (now - fs.premiumLastLog > 60000) {
+        fs.premiumLastLog = now;
+        this.log(`[Telegram Limit] Non-Premium rate cap (${sec}s wait). Keeping full worker count.`);
+      }
+      return sec;
+    }
+    // Deduplicate concurrent FloodWait errors from parallel chunks in the same second
+    if (now - fs.lastAt < 2500) return sec;
+    fs.lastAt = now;
+    fs.count++;
+    const waitSec = sec; // Wait strictly what Telegram asked for — no extra artificial delay!
+    fs.cooldownUntil = Math.max(fs.cooldownUntil, now + waitSec * 1000);
+    fs.recoverySince = now + waitSec * 1000;
+    fs.history.unshift({ at: now, seconds: sec, waitSec, maxWorkers: this.uploadWorkers, recoveredAt: 0 });
+    if (fs.history.length > 10) fs.history.length = 10;
+    this.log(`[Anti-Flood] Telegram requested ${sec}s wait — resuming smoothly with 3 -> 4 -> ${this.uploadWorkers} workers.`);
+    return waitSec;
+  }
+
+  async waitForFloodCooldown() {
+    while (true) {
+      const remMs = Math.max(this.floodState.cooldownUntil, this.floodState.premiumUntil) - Date.now();
+      if (remMs <= 0) return;
+      await new Promise((r) => setTimeout(r, Math.min(remMs, 5000)));
+    }
+  }
+
+  floodSummary() {
+    this._updateFloodRecovery();
+    const fs = this.floodState;
+    const now = Date.now();
+    const pauseSec = Math.max(0, Math.ceil((fs.cooldownUntil - now) / 1000));
+    const premiumSec = Math.max(0, Math.ceil((fs.premiumUntil - now) / 1000));
+    const latest = fs.history[0] || null;
+    const recent = latest && (now - latest.at) < 10 * 60 * 1000;
+    if (!pauseSec && !premiumSec && !fs.recoverySince && !recent) return null;
+    return {
+      pauseSec,
+      premiumSec,
+      recovering: fs.recoverySince ? { workers: this.effectiveUploadWorkers(), max: this.uploadWorkers } : null,
+      latest,
+      count: fs.count,
+      premiumCount: fs.premiumCount,
+    };
+  }
+
+  logUploadSpeed(name, bytes, elapsedMs) {
+    const secs = Math.max(0.1, elapsedMs / 1000);
+    const mb = bytes / (1024 * 1024);
+    const speedBps = bytes / secs;
+    const speedStr = speedBps >= 1024 * 1024
+      ? `${(speedBps / (1024 * 1024)).toFixed(2)} MB/s`
+      : `${Math.round(speedBps / 1024)} KB/s`;
+    const w = this.effectiveUploadWorkers();
+    const wLabel = w < this.uploadWorkers ? ` · ${w}/${this.uploadWorkers} workers` : '';
+    this.log(`[Upload] "${name}" · ${mb.toFixed(2)} MB in ${secs.toFixed(1)}s (${speedStr})${wLabel}`);
   }
 
   sessionString() {
@@ -271,10 +387,14 @@ class TelegramEngine {
     throw new Error('Unknown chat reference');
   }
 
-  // ---------- High-Speed Streaming Upload (8x Parallel) ----------
-  createUploadStream({ name, size, ref, encryptKey, onProgress }) {
+  // ---------- High-Speed Streaming Upload (5x Steady Parallel + 512 KiB Resume + Pause/Resume) ----------
+  createUploadStream({ name, size, ref, encryptKey, onProgress, resumeState }) {
     const self = this;
-    const fileId = bigInt.randBetween(bigInt(1), bigInt('9223372036854775807'));
+    const fileId = (resumeState && resumeState.fileId)
+      ? bigInt(String(resumeState.fileId))
+      : bigInt.randBetween(bigInt(1), bigInt('9223372036854775807'));
+    const doneChunks = (resumeState && resumeState.doneParts) ? resumeState.doneParts : null;
+    const onChunkDone = (resumeState && typeof resumeState.onChunkDone === 'function') ? resumeState.onChunkDone : null;
     const encryptor = encryptKey ? tsCrypto.createPartEncryptor(encryptKey) : null;
     const knownSize = Number.isFinite(size) && size >= 0;
     const expectedWireSize = knownSize ? (encryptor ? tsCrypto.encryptedSize(size) : size) : null;
@@ -289,7 +409,14 @@ class TelegramEngine {
     let wireSent = 0;
     let firstErr = null;
     let cancelled = false;
+    let paused = false;
     const inFlight = new Set();
+
+    const waitIfPaused = async () => {
+      while (paused && !cancelled) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    };
 
 function withTimeout(promise, ms, label = 'operation') {
   let timer;
@@ -300,8 +427,15 @@ function withTimeout(promise, ms, label = 'operation') {
 }
 
 const sendPart = (idx, bytes, total) => {
+      // 512 KiB mid-file resume: skip parts Telegram already confirmed in this session!
+      if (doneChunks && doneChunks.has(idx)) {
+        wireSent += bytes.length;
+        if (onProgress) onProgress(wireSent);
+        return Promise.resolve();
+      }
       const p = (async () => {
         for (let attempt = 0; ; attempt++) {
+          await waitIfPaused();
           if (cancelled) throw new Error('Upload cancelled');
           try {
             const sender = await withTimeout(
@@ -319,12 +453,16 @@ const sendPart = (idx, bytes, total) => {
               `upload part ${idx}`
             );
             wireSent += bytes.length;
+            if (doneChunks) doneChunks.add(idx);
+            if (onChunkDone) onChunkDone(idx);
             if (onProgress) onProgress(wireSent);
             return;
           } catch (e) {
             if (cancelled) throw new Error('Upload cancelled');
             if (e.seconds) {
-              await new Promise((r) => setTimeout(r, Math.min(e.seconds, 60) * 1000));
+              const isPremiumWait = /FLOOD_PREMIUM_WAIT/i.test(String(e.errorMessage || e.message || ''));
+              const waitSec = self._recordFlood(e.seconds, { premium: isPremiumWait });
+              await new Promise((r) => setTimeout(r, Math.min(waitSec, 120) * 1000));
               continue;
             }
             if (attempt < 12) {
@@ -364,7 +502,9 @@ const sendPart = (idx, bytes, total) => {
         return pendingLen > UP_PART;
       };
       while (ready()) {
-        while (inFlight.size >= UP_PARALLEL) {
+        await waitIfPaused();
+        if (cancelled) throw new Error('Upload cancelled');
+        while (inFlight.size >= self.effectiveUploadWorkers()) {
           await Promise.race(inFlight).catch(() => {});
         }
         if (firstErr) throw firstErr;
@@ -434,6 +574,21 @@ const sendPart = (idx, bytes, total) => {
       cancel() {
         cancelled = true;
       },
+      abort() {
+        cancelled = true;
+      },
+      pause() {
+        paused = true;
+      },
+      resume() {
+        paused = false;
+      },
+      isPaused() {
+        return paused;
+      },
+      getFileId() {
+        return fileId.toString();
+      },
       get plainReceived() {
         return plainReceived;
       },
@@ -454,6 +609,10 @@ const sendPart = (idx, bytes, total) => {
       throw err;
     }
     this._msgCache.set(ck, { msg, at: Date.now() });
+    if (this._msgCache.size > 500) {
+      const oldestKey = this._msgCache.keys().next().value;
+      this._msgCache.delete(oldestKey);
+    }
     return msg;
   }
 
@@ -487,36 +646,45 @@ const sendPart = (idx, bytes, total) => {
     };
   }
 
-  async _downloadWireChunk(part, offset, state) {
+  async _downloadWireChunk(part, offset, state, isAborted, noCache = false) {
+    if (isAborted && isAborted()) throw new Error('Read aborted');
     const cacheKey = `${part.chat ? part.chat.id || 's' : 'm'}:${part.msgId}@${offset}`;
     const wireSize = part.wireSize || part.size || 0;
     const isEdge = offset === 0 || (wireSize > DL_CHUNK && offset === Math.floor((wireSize - 1) / DL_CHUNK) * DL_CHUNK);
-    if (isEdge && this.cache) {
+    if (!noCache && isEdge && this.cache) {
       const hit = await this.cache.get(cacheKey);
       if (hit) return hit;
     }
 
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (isAborted && isAborted()) throw new Error('Read aborted');
       try {
-        const msg = await this._getMessage(part, attempt > 0 && state.refRefresh);
+        const msg = await withTimeout(this._getMessage(part, attempt > 0 && state.refRefresh), 15000, 'getMessage');
+        if (isAborted && isAborted()) throw new Error('Read aborted');
         const { dcId: docDc, loc } = this._fileLocation(msg, part);
-        const sender = await this.client.getSender(state.dcId || docDc);
-        const res = await this.client.invokeWithSender(
-          new Api.upload.GetFile({
-            location: loc,
-            offset: bigInt(offset),
-            limit: DL_CHUNK,
-            precise: false,
-            cdnSupported: false,
-          }),
-          sender
+        const sender = await withTimeout(this.client.getSender(state.dcId || docDc), 15000, 'getDownloadSender');
+        if (isAborted && isAborted()) throw new Error('Read aborted');
+        const res = await withTimeout(
+          this.client.invokeWithSender(
+            new Api.upload.GetFile({
+              location: loc,
+              offset: bigInt(offset),
+              limit: DL_CHUNK,
+              precise: false,
+              cdnSupported: false,
+            }),
+            sender
+          ),
+          20000,
+          `download chunk @${offset}`
         );
         const buf = Buffer.from(res.bytes);
-        if (isEdge && this.cache && buf.length) {
+        if (!noCache && isEdge && this.cache && buf.length) {
           this.cache.set(cacheKey, buf).catch(() => {});
         }
         return buf;
       } catch (e) {
+        if (isAborted && isAborted()) throw new Error('Read aborted');
         const m = String(e.errorMessage || '');
         if (e.code === 'ENOENT') throw e;
         if (m.startsWith('FILE_REFERENCE')) {
@@ -528,10 +696,10 @@ const sendPart = (idx, bytes, total) => {
           continue;
         }
         if (e.seconds) {
-          await new Promise((r) => setTimeout(r, Math.min(e.seconds, 30) * 1000));
+          await new Promise((r) => setTimeout(r, Math.min(e.seconds, 15) * 1000));
           continue;
         }
-        if (attempt < 4) {
+        if (attempt < 3) {
           await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
           continue;
         }
@@ -543,9 +711,9 @@ const sendPart = (idx, bytes, total) => {
 
   /**
    * Read raw ciphertext/plaintext byte range [start, end] (inclusive) from a part
-   * using adaptive 6x parallel MTProto downloads.
+   * with strict timeouts and instant cancellation so dead requests never leak RAM.
    */
-  async *readWireRange(part, start, end) {
+  async *readWireRange(part, start, end, isAborted, noCache = false) {
     if (end < start) return;
     const firstOffset = Math.floor(start / DL_CHUNK) * DL_CHUNK;
     const offsets = [];
@@ -557,21 +725,30 @@ const sendPart = (idx, bytes, total) => {
     let concurrency = offsets.length > 1 ? Math.min(DL_PARALLEL, offsets.length) : 1;
 
     const fill = () => {
+      if (isAborted && isAborted()) return;
       while (pending.length < concurrency && next < offsets.length) {
         const o = offsets[next++];
-        pending.push({ o, promise: this._downloadWireChunk(part, o, state) });
+        const promise = this._downloadWireChunk(part, o, state, isAborted, noCache);
+        promise.catch(() => {}); // prevent unhandled rejection when aborted early
+        pending.push({ o, promise });
       }
     };
 
-    fill();
-    while (pending.length) {
-      const { o, promise } = pending.shift();
-      const buf = await promise;
+    try {
       fill();
-      const s = Math.max(start - o, 0);
-      const e = Math.min(end - o + 1, buf.length);
-      if (s < e) yield buf.subarray(s, e);
-      if (buf.length < DL_CHUNK) break;
+      while (pending.length) {
+        if (isAborted && isAborted()) break;
+        const { o, promise } = pending.shift();
+        const buf = await promise;
+        if (isAborted && isAborted()) break;
+        fill();
+        const s = Math.max(start - o, 0);
+        const e = Math.min(end - o + 1, buf.length);
+        if (s < e) yield buf.subarray(s, e);
+        if (buf.length < DL_CHUNK) break;
+      }
+    } finally {
+      pending.length = 0; // release buffered chunk references immediately for GC
     }
   }
 
@@ -580,11 +757,10 @@ const sendPart = (idx, bytes, total) => {
    * Transparently authenticates and decrypts chunked AES-256-GCM parts with
    * full random-access seek support!
    */
-  async *readPlainRange(part, plainStart, plainEnd) {
+  async *readPlainRange(part, plainStart, plainEnd, isAborted, noCache = false) {
     if (plainEnd < plainStart) return;
     if (!part.enc) {
-      // Unencrypted part
-      yield* this.readWireRange(part, plainStart, plainEnd);
+      yield* this.readWireRange(part, plainStart, plainEnd, isAborted, noCache);
       return;
     }
     if (!this.masterKey) {
@@ -602,7 +778,8 @@ const sendPart = (idx, bytes, total) => {
     let blockIndex = map.firstBlock;
     let plainOffset = blockIndex * bs;
 
-    for await (const chunk of this.readWireRange(part, map.cipherStart, clampedEnd)) {
+    for await (const chunk of this.readWireRange(part, map.cipherStart, clampedEnd, isAborted)) {
+      if (isAborted && isAborted()) break;
       carry = carry.length ? Buffer.concat([carry, chunk]) : chunk;
       while (carry.length >= map.stride && blockIndex <= map.lastBlock) {
         const encBlock = carry.subarray(0, map.stride);
@@ -614,7 +791,7 @@ const sendPart = (idx, bytes, total) => {
         plainOffset += plain.length;
       }
     }
-    if (carry.length > 0 && blockIndex <= map.lastBlock) {
+    if (!(isAborted && isAborted()) && carry.length > 0 && blockIndex <= map.lastBlock) {
       const plain = tsCrypto.decryptBlock(this.masterKey, baseNonce, blockIndex++, carry);
       const s = Math.max(plainStart - plainOffset, 0);
       const e = Math.min(plainEnd - plainOffset + 1, plain.length);
@@ -626,14 +803,15 @@ const sendPart = (idx, bytes, total) => {
    * Read plaintext byte range [start, end] across a multi-part file,
    * seamlessly recombining >2 GB split parts on the fly.
    */
-  async *readFileRange(parts, start, end) {
+  async *readFileRange(parts, start, end, isAborted) {
     let partStart = 0;
     for (const part of parts) {
+      if (isAborted && isAborted()) break;
       const partEnd = partStart + part.size - 1;
       if (partEnd >= start && partStart <= end) {
         const s = Math.max(start, partStart) - partStart;
         const e = Math.min(end, partEnd) - partStart;
-        yield* this.readPlainRange(part, s, e);
+        yield* this.readPlainRange(part, s, e, isAborted);
       }
       partStart += part.size;
       if (partStart > end) break;
@@ -740,7 +918,7 @@ const sendPart = (idx, bytes, total) => {
    * Scan media (photos, videos, music, documents) from an existing Telegram chat
    * WITHOUT re-uploading anything — stores message refs directly in /Telegram/<ChatName>/.
    */
-  async syncChatMedia(chat, index, { limitPerFilter = 250 } = {}) {
+  async syncChatMedia(chat, index, { limitPerFilter = 250, targetBase = '/Telegram' } = {}) {
     const peer = chat.ref.type === 'self' ? 'me' : this._peerFor(chat.ref);
     const safeTitle = String(chat.title || 'Chat').replace(/[\\/:*?"<>|]/g, '_').trim() || 'Chat';
     const seen = new Set();
@@ -787,7 +965,8 @@ const sendPart = (idx, bytes, total) => {
         }
 
         const safeName = String(name).replace(/[\\/:*?"<>|]/g, '_');
-        const vPath = `/Telegram/${safeTitle}/${safeName}`;
+        const cleanBase = String(targetBase || '/Telegram').replace(/\\/g, '/').replace(/\/+$/g, '') || '/Telegram';
+        const vPath = `${cleanBase}/${safeTitle}/${safeName}`;
         if (!index.get(vPath)) {
           const part = { msgId: msg.id, size, chat: chat.ref, owned: false };
           if (thumb) part.thumb = thumb;
@@ -802,6 +981,177 @@ const sendPart = (idx, bytes, total) => {
           added++;
         }
         if (count >= limitPerFilter) break;
+      }
+    }
+    return added;
+  }
+
+  // ---------- Direct Zero-Storage Telegram Chat Preview (0 GB added to Cloud!) ----------
+  async previewChatMedia(chatRef, limit = 100) {
+    const peer = this._peerFor(chatRef);
+    const filters = [
+      { filter: new Api.InputMessagesFilterPhotoVideo(), kind: 'media', ext: '.mp4' },
+      { filter: new Api.InputMessagesFilterDocument(), kind: 'document', ext: '' },
+      { filter: new Api.InputMessagesFilterMusic(), kind: 'audio', ext: '.mp3' },
+    ];
+    const items = [];
+    const seen = new Set();
+    for (const { filter, kind, ext: fallbackExt } of filters) {
+      if (items.length >= limit) break;
+      const msgs = await withTimeout(
+        this.client.getMessages(peer, { limit: Math.min(60, limit - items.length), filter }),
+        15000,
+        'previewChat'
+      ).catch(() => []);
+      for (const msg of msgs || []) {
+        if (!msg || !msg.id || !msg.media || seen.has(msg.id)) continue;
+        seen.add(msg.id);
+        let name = '';
+        let size = 0;
+        let mime = 'application/octet-stream';
+        let mediaKind = kind;
+        let thumb = null;
+        if (msg.media.photo) {
+          const ph = msg.media.photo;
+          const sizes = (ph.sizes || []).filter(
+            (s) => !(s instanceof Api.PhotoStrippedSize || s instanceof Api.PhotoPathSize || s instanceof Api.PhotoCachedSize)
+          );
+          const largest = sizes.sort((a, b) => (b.size || 0) - (a.size || 0))[0];
+          size = (largest && largest.size) || 0;
+          thumb = largest && largest.type;
+          mime = 'image/jpeg';
+          name = `photo_${msg.id}.jpg`;
+          mediaKind = 'photo';
+        } else if (msg.media.document) {
+          const doc = msg.media.document;
+          const fnAttr = (doc.attributes || []).find((a) => a instanceof Api.DocumentAttributeFilename);
+          const sticker = (doc.attributes || []).find((a) => a instanceof Api.DocumentAttributeSticker);
+          if (sticker) continue;
+          name = (fnAttr && fnAttr.fileName) || `file_${msg.id}${fallbackExt}`;
+          size = Number(doc.size) || 0;
+          mime = doc.mimeType || 'application/octet-stream';
+          if (mime.startsWith('video/')) mediaKind = 'video';
+          else if (mime.startsWith('image/')) mediaKind = 'photo';
+          else if (mime.startsWith('audio/')) mediaKind = 'audio';
+        } else {
+          continue;
+        }
+        items.push({
+          msgId: msg.id,
+          name,
+          size,
+          mime,
+          kind: mediaKind,
+          date: (msg.date || 0) * 1000,
+          ...(thumb ? { thumb } : {}),
+        });
+      }
+    }
+    return items.sort((a, b) => b.date - a.date);
+  }
+
+  // ---------- Bidirectional Android -> Windows Channel Message Sync ----------
+  async importNewChannelMessages(index, limit = 200) {
+    if (!this.peer) return 0;
+    const used = index.usedTags();
+    const msgs = await withTimeout(this.client.getMessages(this.peer, { limit }), 20000, 'scanChannel');
+    let added = 0;
+    const INTERNAL_NAMES = /^(teledisco-indice\.json|teledrive-.*\.json|folder-state\.json|key-backup\.json|index-snapshot.*\.json)$/i;
+    for (const msg of msgs || []) {
+      if (!msg || !msg.id || !msg.media) continue;
+
+      let name = '';
+      let size = 0;
+      let mime = 'application/octet-stream';
+      let folder = 'Mobile';
+      let isTd1 = false;
+      let trashed = false;
+
+      if (msg.media.document) {
+        const doc = msg.media.document;
+        const fnAttr = (doc.attributes || []).find((a) => a instanceof Api.DocumentAttributeFilename);
+        name = (fnAttr && fnAttr.fileName) || '';
+        if (!name || INTERNAL_NAMES.test(name)) continue;
+        size = Number(doc.size) || 0;
+        mime = doc.mimeType || 'application/octet-stream';
+      } else if (msg.media.photo) {
+        const ph = msg.media.photo;
+        const sizes = (ph.sizes || []).filter(
+          (s) => !(s instanceof Api.PhotoStrippedSize || s instanceof Api.PhotoPathSize || s instanceof Api.PhotoCachedSize)
+        );
+        const largest = sizes.sort((a, b) => (b.size || 0) - (a.size || 0))[0];
+        size = (largest && largest.size) || 0;
+        mime = 'image/jpeg';
+        name = `photo_${msg.id}.jpg`;
+      } else {
+        continue;
+      }
+
+      // Parse Android (teldra-android / TeleStore APK) "td1:{ n, p, m, tr }" manifest OR plain JSON caption!
+      let rawCap = String(msg.message || '').trim();
+      if (rawCap.startsWith('td1:')) {
+        rawCap = rawCap.slice(4).trim();
+        isTd1 = true;
+      } else if (rawCap.startsWith('tde1:') || rawCap.startsWith('tdk1:')) {
+        // Encrypted Android manifest — skip silently so we don't invent bogus filenames
+        continue;
+      }
+      if (rawCap.startsWith('{') && rawCap.endsWith('}')) {
+        try {
+          const meta = JSON.parse(rawCap);
+          if (meta) {
+            if (meta.tr) trashed = true;
+            const n = meta.n || meta.name;
+            const p = meta.p || meta.folder;
+            const m = meta.m || meta.mime;
+            if (typeof n === 'string' && n.trim()) name = n.trim();
+            if (typeof m === 'string' && m.trim()) mime = m.trim();
+            if (typeof p === 'string' && p.trim()) {
+              const cleanSub = p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').trim();
+              if (cleanSub) folder = cleanSub.startsWith('Mobile/') || cleanSub === 'Mobile' ? cleanSub : `Mobile/${cleanSub}`;
+            } else if (typeof meta.path === 'string' && meta.path.includes('/')) {
+              const pDir = meta.path.replace(/^\/+/, '').split('/').slice(0, -1).join('/').trim();
+              if (pDir) folder = pDir.startsWith('Mobile/') ? pDir : `Mobile/${pDir}`;
+            } else if (isTd1) {
+              // Categorize root Android uploads neatly by folder type instead of dumping flat
+              const cat = mime.startsWith('image/') ? 'Pictures' : mime.startsWith('video/') ? 'Videos' : mime.startsWith('audio/') ? 'Music' : 'Documents';
+              folder = `Mobile/${cat}`;
+            }
+            if (INTERNAL_NAMES.test(name)) continue;
+          }
+        } catch {}
+      }
+      if (trashed) continue;
+
+      const safeFolder = folder.replace(/[\\:*?"<>|]/g, '_').replace(/^\/+|\/+$/g, '') || 'Mobile';
+      const safeName = String(name).replace(/[\\/:*?"<>|]/g, '_');
+      const vPath = `/${safeFolder}/${safeName}`;
+
+      // If this msgId already sits flat at /Mobile/<name> but its caption reveals its real subfolder, move it cleanly!
+      if (used.has(`main:${msg.id}`)) {
+        const flatOld = `/Mobile/${safeName}`;
+        if (vPath !== flatOld) {
+          const oldNode = index.get(flatOld);
+          if (oldNode && oldNode.type === 'file' && !index.get(vPath)) {
+            index.mkdirp(`/${safeFolder}`);
+            index.move(flatOld, vPath);
+            added++;
+          }
+        }
+        continue;
+      }
+
+      if (!index.get(vPath)) {
+        index.putFile(vPath, {
+          size,
+          plainSize: size,
+          parts: [{ msgId: msg.id, size, owned: true }],
+          mime,
+          encrypted: false,
+          mtime: (msg.date || Math.floor(Date.now() / 1000)) * 1000,
+        });
+        used.add(`main:${msg.id}`);
+        added++;
       }
     }
     return added;
