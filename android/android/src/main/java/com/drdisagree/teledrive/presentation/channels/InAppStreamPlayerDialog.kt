@@ -90,6 +90,9 @@ private class TdFileIdMediaByteSource(
         telegramClient.readFilePart(tdFileId, position, count).takeIf { it.isNotEmpty() }
     }.getOrNull()
 
+    private fun TelegramFileInfo.hasLocalFile(): Boolean =
+        isDownloadingCompleted && localPath?.let { java.io.File(it).isFile } == true
+
     private suspend fun resolve() {
         if (!claimed) {
             claimed = true
@@ -98,7 +101,7 @@ private class TdFileIdMediaByteSource(
         if (totalSize < 0L) {
             val info = telegramClient.getFileInfo(tdFileId)
             totalSize = info.sizeBytes
-            if (!info.hasLocalCopy) {
+            if (!info.hasLocalFile()) {
                 telegramClient.requestFileRange(tdFileId, 0, 0)
             }
         }
@@ -107,7 +110,7 @@ private class TdFileIdMediaByteSource(
     private suspend fun awaitAvailable(readPosition: Long, count: Long) {
         val info = telegramClient.getFileInfo(tdFileId)
         if (covers(info, readPosition, count)) return
-        val downloading = info.hasLocalCopy || info.isDownloadingActive
+        val downloading = info.hasLocalFile() || info.isDownloadingActive
         if (!downloading ||
             readPosition < info.downloadOffset ||
             readPosition > info.downloadOffset + info.downloadedPrefixSize
@@ -124,7 +127,7 @@ private class TdFileIdMediaByteSource(
     }
 
     private fun covers(info: TelegramFileInfo, readPosition: Long, count: Long): Boolean {
-        if (info.isDownloadingCompleted) return info.hasLocalCopy
+        if (info.isDownloadingCompleted) return info.hasLocalFile()
         val start = info.downloadOffset
         val end = start + info.downloadedPrefixSize
         return readPosition >= start && readPosition + count <= end
