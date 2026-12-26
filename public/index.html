@@ -165,7 +165,10 @@
       <div class="cartao">
         <div class="linha" style="justify-content:space-between">
           <h2 style="margin:0">Recent Photos</h2>
-          <button class="sec sm" id="btOpenPhotos">View all Photos →</button>
+          <div class="acoes">
+            <button class="sec sm" id="btLoadHomeThumbs" title="Load small embedded previews without saving to disk cache">Load previews</button>
+            <button class="sec sm" id="btOpenPhotos">View all Photos →</button>
+          </div>
         </div>
         <div id="homePhotosStrip" class="photos-strip"><p class="vazio">Loading photos…</p></div>
       </div>
@@ -365,9 +368,9 @@
 
   <footer class="rodape">
     <span><b>Designed and Developed by MK</b></span>
-    <span id="versaoApp" title="TeleStore version" style="cursor:default;user-select:none">v2.9.0</span>
+    <span id="versaoApp" title="TeleStore version" style="cursor:default;user-select:none">v2.9.2</span>
   </footer>
 
-  <script src="app.js?v=9"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>

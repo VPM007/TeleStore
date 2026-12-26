@@ -56,7 +56,62 @@
     return data;
   }
 
+  // 2-slot cancellable thumbnail loader so HTTP/1.1 connection pool (6 slots) NEVER stalls!
+  let thumbQueue = [];
+  const activeThumbJobs = new Set();
+  const THUMB_MAX_CONCURRENT = 2;
+
+  function pumpThumbs() {
+    while (activeThumbJobs.size < THUMB_MAX_CONCURRENT && thumbQueue.length > 0) {
+      const img = thumbQueue.shift();
+      if (!img || !img.isConnected) continue;
+      const src = img.getAttribute('data-thumb-src');
+      if (!src) continue;
+      img.removeAttribute('data-thumb-src');
+      img.setAttribute('data-thumb-loading', '1');
+      const job = { img, cancelled: false };
+      activeThumbJobs.add(job);
+      const done = () => {
+        if (job.cancelled) return;
+        job.cancelled = true;
+        activeThumbJobs.delete(job);
+        img.removeAttribute('data-thumb-loading');
+        pumpThumbs();
+      };
+      img.addEventListener('load', done, { once: true });
+      img.addEventListener('error', done, { once: true });
+      img.src = src;
+    }
+  }
+
+  function cancelThumbQueue(container) {
+    const scope = container || document;
+    thumbQueue = thumbQueue.filter((img) => {
+      if (!img || !img.isConnected) return false;
+      return scope !== document && !scope.contains(img);
+    });
+    for (const job of [...activeThumbJobs]) {
+      if (scope === document || scope.contains(job.img)) {
+        job.cancelled = true;
+        activeThumbJobs.delete(job);
+        try {
+          job.img.removeAttribute('src');
+          job.img.removeAttribute('data-thumb-loading');
+        } catch {}
+      }
+    }
+    pumpThumbs();
+  }
+
+  function enqueueThumbs(container) {
+    const imgs = [...container.querySelectorAll('img[data-thumb-src]')];
+    for (const img of imgs) thumbQueue.push(img);
+    pumpThumbs();
+  }
+
   function switchTab(tela) {
+    // Cancel pending thumbnails on tab switch so the new tab loads instantly!
+    cancelThumbQueue(document);
     state.tela = tela;
     document.querySelectorAll('#topNav .nav').forEach((b) => b.classList.toggle('ativo', b.dataset.tela === tela));
     $('telaUnidade').classList.toggle('oculto', tela !== 'unidade');
@@ -315,32 +370,188 @@
     });
   }
 
-  async function loadHomePhotos() {
+  async function loadHomePhotos({ loadThumbs = false } = {}) {
     const strip = $('homePhotosStrip');
     if (!strip || !state.app || state.app.status !== 'connected') return;
+    if (state.tela !== 'unidade') return;
     try {
-      const data = await api('/api/photos?limit=12');
+      const data = await api('/api/photos?offset=0&limit=8');
+      if (state.tela !== 'unidade') return;
       const items = data.items || [];
       if (!items.length) {
         strip.innerHTML = '<p class="vazio">No photos yet.</p>';
         return;
       }
       state.photoList = items.map((i) => i.path);
+      // Zero auto-downloads on app startup! Only fetch tiny embedded thumbs when user clicks "Load previews".
       strip.innerHTML = items.map((it) => `
-        <div class="photo-tile" data-photo="${esc(it.path)}" title="${esc(it.name)}">
-          <img loading="lazy" src="/api/file?path=${encodeURIComponent(it.path)}" alt="${esc(it.name)}" />
+        <div class="photo-tile${loadThumbs ? '' : ' photo-tile-stub'}" data-photo="${esc(it.path)}" title="${esc(it.name)} (${fmtBytes(it.size || 0)})">
+          ${loadThumbs
+            ? `<img decoding="async" data-thumb-src="/api/file?path=${encodeURIComponent(it.path)}&thumb=1&onlyEmbedded=1" alt="${esc(it.name)}" />`
+            : `<span class="photo-stub-icon">🖼</span><span class="photo-stub-name">${esc(it.name)}</span><span class="photo-stub-size">${fmtBytes(it.size || 0)}</span>`}
         </div>`).join('');
       strip.querySelectorAll('.photo-tile').forEach((tile) => {
         tile.addEventListener('click', () => openPreview(tile.dataset.photo));
+        if (loadThumbs) {
+          const img = tile.querySelector('img');
+          const match = items.find((x) => x.path === tile.dataset.photo);
+          if (img && match) {
+            img.addEventListener('error', () => {
+              tile.classList.add('photo-tile-stub');
+              tile.innerHTML = `<span class="photo-stub-icon">🖼</span><span class="photo-stub-name">${esc(match.name)}</span><span class="photo-stub-size">${fmtBytes(match.size || 0)}</span>`;
+            }, { once: true });
+          }
+        }
       });
+      if (loadThumbs) enqueueThumbs(strip);
     } catch {
       strip.innerHTML = '<p class="vazio">Photos will appear once connected.</p>';
     }
   }
 
-  async function loadFiles() {
+  const PHOTOS_PAGE_SIZE = 36;
+  state.filesReqId = 0;
+  state.photosOffset = 0;
+  state.photosTotal = 0;
+  state.photosHasMore = false;
+
+  function renderFileList() {
+    // Abort any still-downloading thumbnails before re-rendering
+    cancelThumbQueue($('fileList'));
+    $('btEmptyTrash').classList.toggle('oculto', state.fileView !== 'trash');
+    if ($('btClearRecent')) $('btClearRecent').classList.toggle('oculto', state.fileView !== 'recent');
+    if ($('btLockVault')) $('btLockVault').classList.toggle('oculto', state.fileView !== 'vault');
+    if ($('sortSelect')) $('sortSelect').value = state.sortBy;
+    document.querySelectorAll('#viewSwitcher [data-vmode]').forEach((b) => {
+      b.classList.toggle('ativo', b.dataset.vmode === state.viewMode);
+    });
+    renderBreadcrumbs();
+
+    const isPhotosView = state.fileView === 'photos' && !state.search.trim();
+    const items = sortFileItems(state.currentItems || []);
+    const fCount = items.filter((i) => i.type === 'file').length;
+    const dCount = items.filter((i) => i.type === 'dir').length;
+    if ($('folderCountBadge')) {
+      $('folderCountBadge').textContent = isPhotosView
+        ? `Showing ${items.length} of ${state.photosTotal || items.length} photo${(state.photosTotal || items.length) === 1 ? '' : 's'}`
+        : `${fCount} file${fCount === 1 ? '' : 's'}${dCount ? ` · ${dCount} folder${dCount === 1 ? '' : 's'}` : ''}`;
+    }
+    state.photoList = items.filter((i) => i.type === 'file' && IMG_RE.test(i.name || '')).map((i) => i.path);
+    if (!items.length) {
+      const emptyMsg = state.fileView === 'trash'
+        ? 'Recycle Bin is empty.'
+        : state.fileView === 'starred'
+          ? 'No starred items yet.'
+          : state.fileView === 'recent'
+            ? 'No recently accessed files yet.'
+            : isPhotosView
+              ? 'No photos found in your Drive yet.'
+              : 'Empty folder. Use "Upload from PC" or copy files directly into your mounted drive.';
+      $('fileList').innerHTML = `<p class="vazio">${emptyMsg}</p>`;
+      return;
+    }
+
+    const iconFor = (item) => {
+      if (item.type === 'dir') return '📁';
+      const n = String(item.name || '').toLowerCase();
+      if (IMG_RE.test(n)) return '🖼';
+      if (/\.(mp4|mkv|mov|avi|webm|wmv|flv|ts)$/.test(n)) return '🎬';
+      if (/\.(mp3|m4a|flac|wav|ogg|opus)$/.test(n)) return '🎵';
+      if (/\.(zip|7z|rar|tar|gz)$/.test(n)) return '🗜';
+      if (/\.pdf$/.test(n)) return '📕';
+      return '📄';
+    };
+
+    const extOfName = (item) => {
+      if (item.type === 'dir') return 'Folder';
+      const dotIdx = item.name ? item.name.lastIndexOf('.') : -1;
+      return dotIdx > 0 ? item.name.slice(dotIdx + 1).toUpperCase().slice(0, 8) : 'FILE';
+    };
+
+    let html = '';
+    if (state.viewMode === 'grid') {
+      html = `<div class="file-grid">${items.map((item) => {
+        const isDir = item.type === 'dir';
+        const isImg = !isDir && IMG_RE.test(item.name || '');
+        const thumb = isImg
+          ? `<img decoding="async" data-thumb-src="/api/file?path=${encodeURIComponent(item.path)}&thumb=1" alt="${esc(item.name)}" />`
+          : `<span>${iconFor(item)}</span>`;
+        return `
+          <div class="grid-card file-row-hit" data-path="${esc(item.path)}" data-type="${item.type}">
+            <div class="grid-thumb">${thumb}</div>
+            <div class="grid-title" title="${esc(item.name)}">${esc(item.name)}</div>
+            <div class="grid-meta"><span>${fmtBytes(item.size || 0)}</span><span>${esc(extOfName(item))}</span></div>
+          </div>`;
+      }).join('')}</div>`;
+    } else if (state.viewMode === 'details') {
+      const header = `<div class="details-header"><span>Name</span><span>Date Modified</span><span>Type</span><span>Size</span><span>Actions</span></div>`;
+      html = header + items.map((item) => {
+        const isDir = item.type === 'dir';
+        const acts = state.fileView === 'trash'
+          ? '<button class="sec sm" data-act="restore">Restore</button><button class="perigo sm" data-act="delperm">Delete</button>'
+          : `<button class="sec sm" data-act="star" title="Star">${item.starred ? '★' : '☆'}</button>` +
+            (isDir
+              ? '<button class="sec sm" data-act="dlfolder">Zip</button>'
+              : '<button class="sec sm" data-act="view">View</button><button class="sec sm" data-act="dl">DL</button>') +
+            '<button class="perigo sm" data-act="trash">Del</button>';
+        return `
+          <div class="file-row details-row file-row-hit" data-path="${esc(item.path)}" data-type="${item.type}">
+            <div class="file-name">${iconFor(item)} ${esc(item.name)}</div>
+            <div class="file-dim">${fmtDateShort(item.mtime)}</div>
+            <div class="file-dim">${esc(extOfName(item))}</div>
+            <div class="file-dim">${fmtBytes(item.size || 0)}</div>
+            <div class="file-acts">${acts}</div>
+          </div>`;
+      }).join('');
+    } else {
+      html = items.map((item) => {
+        const isDir = item.type === 'dir';
+        const parts = !isDir && item.parts && item.parts.length > 1
+          ? `<span class="badge-part-done">${item.parts.length}/${item.parts.length} ✓</span>`
+          : '';
+        const enc = item.encrypted ? '<span class="badge-enc">ENC</span>' : '';
+        const dotIdx = !isDir && item.name ? item.name.lastIndexOf('.') : -1;
+        const extBadge = dotIdx > 0 ? `<span class="badge-parts">${esc(item.name.slice(dotIdx + 1).toUpperCase().slice(0, 8))}</span>` : '';
+        const acts = state.fileView === 'trash'
+          ? '<button class="sec sm" data-act="restore">Restore</button><button class="perigo sm" data-act="delperm">Delete forever</button>'
+          : `<button class="sec sm" data-act="star" title="Star">${item.starred ? '★' : '☆'}</button>` +
+            (isDir
+              ? '<button class="sec sm" data-act="dlfolder">Download</button>'
+              : '<button class="sec sm" data-act="view">View</button><button class="sec sm" data-act="dl">Download</button>') +
+            '<button class="perigo sm" data-act="trash">Delete</button>';
+        return `
+          <div class="file-row file-row-hit" data-path="${esc(item.path)}" data-type="${item.type}">
+            <div class="file-name">${iconFor(item)} ${esc(item.name)} ${extBadge} ${enc}</div>
+            <div class="file-dim">${fmtBytes(item.size || 0)}</div>
+            <div class="file-dim file-parts-col">${parts}</div>
+            <div class="file-acts">${acts}</div>
+          </div>`;
+      }).join('');
+    }
+
+    if (isPhotosView && state.photosHasMore) {
+      const rem = Math.max(0, state.photosTotal - items.length);
+      html += `<div style="text-align:center;padding:14px"><button class="prim sm" id="btLoadMorePhotos">Load ${Math.min(PHOTOS_PAGE_SIZE, rem)} more photos (${rem} remaining)</button></div>`;
+    }
+
+    $('fileList').innerHTML = html;
+    if ($('btLoadMorePhotos')) {
+      $('btLoadMorePhotos').addEventListener('click', (ev) => {
+        ev.currentTarget.disabled = true;
+        ev.currentTarget.textContent = 'Loading more photos…';
+        loadFiles({ appendPhotos: true });
+      });
+    }
+    bindFileRowEvents();
+    if (state.viewMode === 'grid') enqueueThumbs($('fileList'));
+  }
+
+  async function loadFiles({ appendPhotos = false } = {}) {
+    const myReq = ++state.filesReqId;
+    if (!appendPhotos) cancelThumbQueue($('fileList'));
     try {
       const q = state.search.trim();
+      const isPhotosView = state.fileView === 'photos' && !q;
       let data;
       if (state.fileView === 'trash') {
         data = await api('/api/trash');
@@ -350,12 +561,14 @@
         data = await api('/api/recent');
       } else if (state.fileView === 'starred') {
         data = await api('/api/search?starred=1');
-      } else if (state.fileView === 'photos') {
-        data = await api('/api/photos?limit=200');
+      } else if (isPhotosView) {
+        const nextOff = appendPhotos ? state.photosOffset : 0;
+        data = await api(`/api/photos?offset=${nextOff}&limit=${PHOTOS_PAGE_SIZE}`);
       } else if (state.fileView === 'vault') {
         const vPath = state.currentPath.startsWith('/Private Vault') ? state.currentPath : '/Private Vault';
         state.currentPath = vPath;
-        // Clear previous Photos/Drive DOM IMMEDIATELY so zero content leaks behind the password prompt!
+        state.currentItems = [];
+        state.photosHasMore = false;
         $('fileList').innerHTML = '<p class="vazio">Locked — enter password to continue…</p>';
         if ($('folderCountBadge')) $('folderCountBadge').textContent = '';
         try {
@@ -379,114 +592,25 @@
       } else {
         data = await api(`/api/list?path=${encodeURIComponent(state.currentPath)}`);
       }
-      $('btEmptyTrash').classList.toggle('oculto', state.fileView !== 'trash');
-      if ($('btClearRecent')) $('btClearRecent').classList.toggle('oculto', state.fileView !== 'recent');
-      if ($('btLockVault')) $('btLockVault').classList.toggle('oculto', state.fileView !== 'vault');
-      if ($('sortSelect')) $('sortSelect').value = state.sortBy;
-      document.querySelectorAll('#viewSwitcher [data-vmode]').forEach((b) => {
-        b.classList.toggle('ativo', b.dataset.vmode === state.viewMode);
-      });
-      renderBreadcrumbs();
-      const rawItems = (data.items || []).map((i) => (state.fileView === 'photos' ? { ...i, type: 'file' } : i));
-      const items = state.fileView === 'photos' ? rawItems : sortFileItems(rawItems);
-      state.currentItems = items;
-      const fCount = items.filter((i) => i.type === 'file').length;
-      const dCount = items.filter((i) => i.type === 'dir').length;
-      if ($('folderCountBadge')) {
-        $('folderCountBadge').textContent = `${fCount} file${fCount === 1 ? '' : 's'}${dCount ? ` · ${dCount} folder${dCount === 1 ? '' : 's'}` : ''}`;
-      }
-      state.photoList = items.filter((i) => i.type === 'file' && IMG_RE.test(i.name || '')).map((i) => i.path);
-      if (!items.length) {
-        const emptyMsg = state.fileView === 'trash'
-          ? 'Recycle Bin is empty.'
-          : state.fileView === 'starred'
-            ? 'No starred items yet.'
-            : state.fileView === 'recent'
-              ? 'No recently accessed files yet.'
-              : state.fileView === 'photos'
-                ? 'No photos found in your Drive yet.'
-                : 'Empty folder. Use "Upload from PC" or copy files directly into your mounted drive.';
-        $('fileList').innerHTML = `<p class="vazio">${emptyMsg}</p>`;
-        return;
-      }
-
-      const iconFor = (item) => {
-        if (item.type === 'dir') return '📁';
-        const n = String(item.name || '').toLowerCase();
-        if (IMG_RE.test(n)) return '🖼';
-        if (/\.(mp4|mkv|mov|avi|webm|wmv|flv|ts)$/.test(n)) return '🎬';
-        if (/\.(mp3|m4a|flac|wav|ogg|opus)$/.test(n)) return '🎵';
-        if (/\.(zip|7z|rar|tar|gz)$/.test(n)) return '🗜';
-        if (/\.pdf$/.test(n)) return '📕';
-        return '📄';
-      };
-
-      const extOfName = (item) => {
-        if (item.type === 'dir') return 'Folder';
-        const dotIdx = item.name ? item.name.lastIndexOf('.') : -1;
-        return dotIdx > 0 ? item.name.slice(dotIdx + 1).toUpperCase().slice(0, 8) : 'FILE';
-      };
-
-      if (state.fileView === 'photos' || state.viewMode === 'grid') {
-        $('fileList').innerHTML = `<div class="file-grid">${items.map((item) => {
-          const isDir = item.type === 'dir';
-          const isImg = !isDir && IMG_RE.test(item.name || '');
-          const thumb = isImg
-            ? `<img loading="lazy" src="/api/file?path=${encodeURIComponent(item.path)}" alt="${esc(item.name)}" />`
-            : `<span>${iconFor(item)}</span>`;
-          return `
-            <div class="grid-card file-row-hit" data-path="${esc(item.path)}" data-type="${item.type}">
-              <div class="grid-thumb">${thumb}</div>
-              <div class="grid-title" title="${esc(item.name)}">${esc(item.name)}</div>
-              <div class="grid-meta"><span>${fmtBytes(item.size || 0)}</span><span>${esc(extOfName(item))}</span></div>
-            </div>`;
-        }).join('')}</div>`;
-      } else if (state.viewMode === 'details') {
-        const header = `<div class="details-header"><span>Name</span><span>Date Modified</span><span>Type</span><span>Size</span><span>Actions</span></div>`;
-        $('fileList').innerHTML = header + items.map((item) => {
-          const isDir = item.type === 'dir';
-          const acts = state.fileView === 'trash'
-            ? '<button class="sec sm" data-act="restore">Restore</button><button class="perigo sm" data-act="delperm">Delete</button>'
-            : `<button class="sec sm" data-act="star" title="Star">${item.starred ? '★' : '☆'}</button>` +
-              (isDir
-                ? '<button class="sec sm" data-act="dlfolder">Zip</button>'
-                : '<button class="sec sm" data-act="view">View</button><button class="sec sm" data-act="dl">DL</button>') +
-              '<button class="perigo sm" data-act="trash">Del</button>';
-          return `
-            <div class="file-row details-row file-row-hit" data-path="${esc(item.path)}" data-type="${item.type}">
-              <div class="file-name">${iconFor(item)} ${esc(item.name)}</div>
-              <div class="file-dim">${fmtDateShort(item.mtime)}</div>
-              <div class="file-dim">${esc(extOfName(item))}</div>
-              <div class="file-dim">${fmtBytes(item.size || 0)}</div>
-              <div class="file-acts">${acts}</div>
-            </div>`;
-        }).join('');
+      if (myReq !== state.filesReqId) return; // Discard stale response!
+      const rawItems = (data.items || []).map((i) => (isPhotosView ? { ...i, type: 'file' } : i));
+      if (isPhotosView) {
+        state.currentItems = appendPhotos ? state.currentItems.concat(rawItems) : rawItems;
+        state.photosTotal = Number(data.total) || state.currentItems.length;
+        state.photosOffset = state.currentItems.length;
+        state.photosHasMore = !!data.hasMore;
       } else {
-        $('fileList').innerHTML = items.map((item) => {
-          const isDir = item.type === 'dir';
-          const parts = !isDir && item.parts && item.parts.length > 1
-            ? `<span class="badge-part-done">${item.parts.length}/${item.parts.length} ✓</span>`
-            : '';
-          const enc = item.encrypted ? '<span class="badge-enc">ENC</span>' : '';
-          const dotIdx = !isDir && item.name ? item.name.lastIndexOf('.') : -1;
-          const extBadge = dotIdx > 0 ? `<span class="badge-parts">${esc(item.name.slice(dotIdx + 1).toUpperCase().slice(0, 8))}</span>` : '';
-          const acts = state.fileView === 'trash'
-            ? '<button class="sec sm" data-act="restore">Restore</button><button class="perigo sm" data-act="delperm">Delete forever</button>'
-            : `<button class="sec sm" data-act="star" title="Star">${item.starred ? '★' : '☆'}</button>` +
-              (isDir
-                ? '<button class="sec sm" data-act="dlfolder">Download</button>'
-                : '<button class="sec sm" data-act="view">View</button><button class="sec sm" data-act="dl">Download</button>') +
-              '<button class="perigo sm" data-act="trash">Delete</button>';
-          return `
-            <div class="file-row file-row-hit" data-path="${esc(item.path)}" data-type="${item.type}">
-              <div class="file-name">${iconFor(item)} ${esc(item.name)} ${extBadge} ${enc}</div>
-              <div class="file-dim">${fmtBytes(item.size || 0)}</div>
-              <div class="file-dim file-parts-col">${parts}</div>
-              <div class="file-acts">${acts}</div>
-            </div>`;
-        }).join('');
+        state.currentItems = rawItems;
+        state.photosHasMore = false;
       }
+      renderFileList();
+    } catch (e) {
+      if (myReq !== state.filesReqId) return;
+      $('fileList').innerHTML = `<p class="vazio">${esc(e.message)}</p>`;
+    }
+  }
 
+  function bindFileRowEvents() {
       $('fileList').querySelectorAll('.file-row-hit').forEach((row) => {
         const p = row.dataset.path;
         const type = row.dataset.type;
@@ -519,8 +643,14 @@
                 a.click();
                 a.remove();
               } else if (act === 'star') {
-                await api('/api/star', { method: 'POST', body: { path: p } });
-                loadFiles();
+                const res = await api('/api/star', { method: 'POST', body: { path: p } });
+                if (state.fileView === 'photos' && !state.search.trim()) {
+                  const target = state.currentItems.find((it) => it.path === p);
+                  if (target) target.starred = !!(res.node && res.node.starred);
+                  renderFileList();
+                } else {
+                  loadFiles();
+                }
               } else if (act === 'trash') {
                 await api('/api/delete', { method: 'POST', body: { path: p, permanent: false } });
                 toast('Moved to Recycle Bin.');
@@ -551,9 +681,6 @@
           }
         });
       });
-    } catch (e) {
-      toast(e.message, true);
-    }
   }
 
   function renderBreadcrumbs() {
@@ -562,7 +689,7 @@
       return;
     }
     if (state.fileView !== 'drive') {
-      const labels = { recent: 'Recent', starred: 'Starred', trash: 'Recycle Bin' };
+      const labels = { recent: 'Recent', starred: 'Starred', photos: 'Photos', trash: 'Recycle Bin', vault: 'Protected Folder' };
       $('breadcrumbs').innerHTML = `<span class="crumb ativo">${labels[state.fileView] || state.fileView}</span>`;
       return;
     }
@@ -974,10 +1101,13 @@
       document.querySelectorAll('#fileSubtabs .side-item').forEach((t) => t.classList.remove('ativo'));
       tab.classList.add('ativo');
       state.fileView = nextView;
+      state.photosOffset = 0;
+      state.photosHasMore = false;
       if (nextView === 'vault') state.currentPath = '/Private Vault';
       else if (nextView === 'drive' && state.currentPath.startsWith('/Private Vault')) state.currentPath = '/';
       state.search = '';
       $('searchInput').value = '';
+      if ($('globalSearch')) $('globalSearch').value = '';
       loadFiles();
     });
   });
@@ -1133,24 +1263,31 @@
     $('sortSelect').addEventListener('change', () => {
       state.sortBy = $('sortSelect').value;
       localStorage.setItem('ts_sort', state.sortBy);
-      loadFiles();
+      renderFileList(); // Instant in-memory re-sort!
     });
   }
   document.querySelectorAll('#viewSwitcher [data-vmode]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.viewMode = btn.dataset.vmode;
       localStorage.setItem('ts_vmode', state.viewMode);
-      loadFiles();
+      renderFileList(); // Instant in-memory view switch (List / Details / Grid)!
     });
   });
+  if ($('btLoadHomeThumbs')) {
+    $('btLoadHomeThumbs').addEventListener('click', () => loadHomePhotos({ loadThumbs: true }));
+  }
   if ($('btOpenPhotos')) {
     $('btOpenPhotos').addEventListener('click', () => {
       state.fileView = 'photos';
+      state.search = '';
+      state.photosOffset = 0;
+      state.photosHasMore = false;
+      if ($('searchInput')) $('searchInput').value = '';
+      if ($('globalSearch')) $('globalSearch').value = '';
       document.querySelectorAll('#fileSubtabs .side-item').forEach((t) => t.classList.toggle('ativo', t.dataset.view === 'photos'));
       switchTab('arquivos');
     });
   }
-  setTimeout(loadHomePhotos, 1800);
 
   $('btEmptyTrash').addEventListener('click', async () => {
     if (!confirm('Permanently delete ALL items in the Recycle Bin from Telegram Cloud? This cannot be undone.')) return;

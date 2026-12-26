@@ -37,6 +37,7 @@ import com.drdisagree.teledrive.resources.key_code_wrong
 import com.drdisagree.teledrive.domain.repository.CodeOutcome
 import com.drdisagree.teledrive.resources.about_no_update
 import com.drdisagree.teledrive.resources.about_update_check_failed
+import com.drdisagree.teledrive.resources.about_update_repo_unavailable
 import com.drdisagree.teledrive.resources.files_removed_local_copies
 import com.drdisagree.teledrive.resources.message_backing_up_new_folder
 import com.drdisagree.teledrive.resources.message_cache_cleared
@@ -502,7 +503,7 @@ class SettingsViewModel(
             _updateState.value = UpdateState.Checking
             val result = updateChecker.check()
             val release = (result as? UpdateCheck.Available)?.release
-            if (result !is UpdateCheck.Failed) {
+            if (result !is UpdateCheck.Failed && result !is UpdateCheck.RepoUnavailable) {
                 settingsRepository.update { it.copy(notifiedUpdateVersion = release?.version ?: "") }
                 settingsRepository.update { it.copy(lastUpdateCheckAt = System.currentTimeMillis()) }
             }
@@ -510,6 +511,10 @@ class SettingsViewModel(
                 is UpdateCheck.Available -> UpdateState.Available(result.release)
                 UpdateCheck.UpToDate -> {
                     _messages.tryEmit(UiText.Resource(Res.string.about_no_update))
+                    UpdateState.Idle
+                }
+                UpdateCheck.RepoUnavailable -> {
+                    _messages.tryEmit(UiText.Resource(Res.string.about_update_repo_unavailable))
                     UpdateState.Idle
                 }
                 // Teldra: sem resposta do GitHub não se diz «está atualizado».

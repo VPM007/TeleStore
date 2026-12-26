@@ -15,6 +15,7 @@ import java.net.URL
 sealed interface UpdateCheck {
     data class Available(val release: AppRelease) : UpdateCheck
     data object UpToDate : UpdateCheck
+    data object RepoUnavailable : UpdateCheck
     data object Failed : UpdateCheck
 }
 
@@ -44,10 +45,18 @@ class UpdateChecker(
      */
     suspend fun check(): UpdateCheck = withContext(Dispatchers.IO) {
         var answered = false
-        val candidates = repositories.mapNotNull { repo ->
-            val payload = runCatching { fetchLatest(repo) }
-                .onFailure { SafeLog.w(TAG, "Update check failed for $repo", it) }
-                .getOrNull() ?: return@mapNotNull null
+        var sawNotFound = false
+        val candidates = repositories.distinct().mapNotNull { repo ->
+            val payload = try {
+                fetchLatest(repo)
+            } catch (e: HttpNotFoundException) {
+                sawNotFound = true
+                SafeLog.w(TAG, "Update check HTTP 404 for $repo (repo private or no release yet)", e)
+                return@mapNotNull null
+            } catch (e: Throwable) {
+                SafeLog.w(TAG, "Update check failed for $repo", e)
+                return@mapNotNull null
+            }
             val release = runCatching {
                 json.decodeFromString(GitHubRelease.serializer(), payload)
             }.getOrNull() ?: return@mapNotNull null
@@ -60,6 +69,7 @@ class UpdateChecker(
         when {
             best != null && isNewer(best.version, currentVersion) -> UpdateCheck.Available(best)
             answered -> UpdateCheck.UpToDate
+            sawNotFound -> UpdateCheck.RepoUnavailable
             else -> UpdateCheck.Failed
         }
     }
@@ -93,8 +103,12 @@ class UpdateChecker(
             setRequestProperty("User-Agent", USER_AGENT)
         }
         return try {
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                error("HTTP ${connection.responseCode}")
+            val code = connection.responseCode
+            if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                throw HttpNotFoundException("HTTP 404")
+            }
+            if (code != HttpURLConnection.HTTP_OK) {
+                error("HTTP $code")
             }
             connection.inputStream.bufferedReader().use { it.readText() }
         } finally {
@@ -118,11 +132,13 @@ class UpdateChecker(
     private fun String.numbers(): List<Int> = split('.', '-', '_')
         .mapNotNull { part -> part.takeWhile(Char::isDigit).toIntOrNull() }
 
+    private class HttpNotFoundException(message: String) : Exception(message)
+
     private companion object {
         const val TAG = "UpdateChecker"
-        const val USER_AGENT = "Teldra"
+        const val USER_AGENT = "TeleStore"
         const val TIMEOUT_MS = 15_000
-        /** Também aceita o nome com a versão, ex.: «Teldra-3.11.0-arm64-v8a.apk». */
-        val ANDROID_APK = Regex("""Teldra-[0-9][0-9.]*-arm64-v8a\.apk""", RegexOption.IGNORE_CASE)
+        /** Accepts TeleStore-Android.apk and versioned TeleStore/Teldra arm64 APKs. */
+        val ANDROID_APK = Regex("""(?:TeleStore|Teldra)(?:-[0-9][0-9.]*)?(?:-arm64-v8a)?\.apk""", RegexOption.IGNORE_CASE)
     }
 }

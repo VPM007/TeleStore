@@ -803,7 +803,75 @@ const sendPart = (idx, bytes, total) => {
    * Read plaintext byte range [start, end] across a multi-part file,
    * seamlessly recombining >2 GB split parts on the fly.
    */
-  async *readFileRange(parts, start, end, isAborted) {
+  /**
+   * Download ONLY a tiny embedded Telegram thumbnail (10-40 KB) in memory without touching DiskCache.
+   * Returns null if the message has no embedded PhotoSize thumbnail (e.g. raw uncompressed document).
+   */
+  async readThumbnailBuffer(part, isAborted) {
+    if (!part || !part.msgId || (isAborted && isAborted())) return null;
+    try {
+      const msg = await withTimeout(this._getMessage(part, false), 12000, 'getThumbMessage');
+      if (!msg || !msg.media || (isAborted && isAborted())) return null;
+      let dcId = 0;
+      let loc = null;
+      if (msg.media.photo) {
+        const ph = msg.media.photo;
+        const sizes = (ph.sizes || []).filter(
+          (s) => !(s instanceof Api.PhotoStrippedSize || s instanceof Api.PhotoPathSize || s instanceof Api.PhotoCachedSize) && s.type
+        );
+        // Prefer compact 'm' (~320px), then smallest under 150 KB, then 's'
+        const pick =
+          sizes.find((s) => s.type === 'm') ||
+          sizes.sort((a, b) => (a.size || 0) - (b.size || 0)).find((s) => (s.size || 0) > 0 && (s.size || 0) <= 150 * 1024) ||
+          sizes.find((s) => s.type === 's');
+        if (!pick) return null;
+        dcId = ph.dcId;
+        loc = new Api.InputPhotoFileLocation({
+          id: ph.id,
+          accessHash: ph.accessHash,
+          fileReference: ph.fileReference,
+          thumbSize: pick.type,
+        });
+      } else if (msg.media.document && Array.isArray(msg.media.document.thumbs)) {
+        const doc = msg.media.document;
+        const thumbs = doc.thumbs.filter(
+          (s) => !(s instanceof Api.PhotoStrippedSize || s instanceof Api.PhotoPathSize || s instanceof Api.PhotoCachedSize) && s.type
+        );
+        const pick = thumbs.find((s) => s.type === 'm') || thumbs.sort((a, b) => (a.size || 0) - (b.size || 0))[0];
+        if (!pick) return null;
+        dcId = doc.dcId;
+        loc = new Api.InputDocumentFileLocation({
+          id: doc.id,
+          accessHash: doc.accessHash,
+          fileReference: doc.fileReference,
+          thumbSize: pick.type,
+        });
+      } else {
+        return null;
+      }
+      const sender = await withTimeout(this.client.getSender(dcId), 12000, 'getThumbSender');
+      if (isAborted && isAborted()) return null;
+      const res = await withTimeout(
+        this.client.invokeWithSender(
+          new Api.upload.GetFile({
+            location: loc,
+            offset: bigInt(0),
+            limit: 256 * 1024,
+            precise: false,
+            cdnSupported: false,
+          }),
+          sender
+        ),
+        15000,
+        'download thumbnail'
+      );
+      return res && res.bytes && res.bytes.length ? Buffer.from(res.bytes) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async *readFileRange(parts, start, end, isAborted, noCache = false) {
     let partStart = 0;
     for (const part of parts) {
       if (isAborted && isAborted()) break;
@@ -811,7 +879,7 @@ const sendPart = (idx, bytes, total) => {
       if (partEnd >= start && partStart <= end) {
         const s = Math.max(start, partStart) - partStart;
         const e = Math.min(end, partEnd) - partStart;
-        yield* this.readPlainRange(part, s, e, isAborted);
+        yield* this.readPlainRange(part, s, e, isAborted, noCache);
       }
       partStart += part.size;
       if (partStart > end) break;

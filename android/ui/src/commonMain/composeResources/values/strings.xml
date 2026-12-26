@@ -918,7 +918,8 @@
     <string name="about_donate">Support the project</string>
     <string name="about_donate_summary">Donate on Ko-fi (card or PayPal, no account needed)</string>
     <string name="about_no_update">You are on the latest version</string>
-    <string name="about_update_check_failed">Couldn\'t reach GitHub to check for updates. Try again later.</string>
+    <string name="about_update_check_failed">Couldn't reach GitHub to check for updates. Try again later.</string>
+    <string name="about_update_repo_unavailable">Updates unavailable: GitHub repository is private or has no published release yet.</string>
     <string name="about_section_project">Project</string>
     <string name="about_section_updates">Updates</string>
     <string name="about_source_code">Source code</string>

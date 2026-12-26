@@ -12,8 +12,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("TeleStore")]
 [assembly: AssemblyDescription("TeleStore — Fast, Lightweight & Secure Telegram Cloud Drive")]
-[assembly: AssemblyVersion("2.9.0.0")]
-[assembly: AssemblyFileVersion("2.9.0.0")]
+[assembly: AssemblyVersion("2.9.2.0")]
+[assembly: AssemblyFileVersion("2.9.2.0")]
 
 namespace TeleStore
 {
@@ -32,7 +32,7 @@ namespace TeleStore
         private static string _runtimeFile;
         private static volatile bool _running = true;
         private static bool _sleepLocked = false;
-        private const string APP_VERSION = "2.9.0";
+        private const string APP_VERSION = "2.9.2";
 
         [STAThread]
         static void Main(string[] args)

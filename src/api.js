@@ -325,9 +325,10 @@ class ApiServer {
       return this._sendJson(res, 200, { ok: true, data: result });
     }
 
-    // All Photos Gallery API (sorted newest-first across entire Drive; NEVER leaks Private Vault!)
+    // All Photos Gallery API (paginated across ALL photos — zero cap! NEVER leaks Private Vault!)
     if (p === '/api/photos' && req.method === 'GET') {
-      const limit = Math.max(1, Math.min(300, Number(urlObj.searchParams.get('limit')) || 120));
+      const limit = Math.max(1, Math.min(200, Number(urlObj.searchParams.get('limit')) || 36));
+      const offset = Math.max(0, Number(urlObj.searchParams.get('offset')) || 0);
       const items = [];
       const IMG = /\.(jpe?g|png|gif|webp|bmp|avif)$/i;
       for (const n of this.state.index.nodes.values()) {
@@ -336,7 +337,15 @@ class ApiServer {
         }
       }
       items.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
-      return this._sendJson(res, 200, { ok: true, items: items.slice(0, limit), total: items.length });
+      const page = items.slice(offset, offset + limit);
+      return this._sendJson(res, 200, {
+        ok: true,
+        items: page,
+        total: items.length,
+        offset,
+        limit,
+        hasMore: offset + page.length < items.length,
+      });
     }
 
     // Clear Recent history (1-click)
@@ -995,8 +1004,9 @@ class ApiServer {
       }
       this.touchVault();
     }
-    // Track recent access for the Recent view (only on full/start reads)
-    if (!req.headers.range || String(req.headers.range).startsWith('bytes=0-')) {
+    // Track recent access for the Recent view (never pollute Recent with thumbnail previews!)
+    const isThumb = urlObj.searchParams.get('thumb') === '1';
+    if (!isThumb && (!req.headers.range || String(req.headers.range).startsWith('bytes=0-'))) {
       this.state.index.touchAccessed(targetPath);
     }
 
@@ -1005,6 +1015,29 @@ class ApiServer {
       const e = new Error('This file is encrypted. Unlock your encryption vault first.');
       e.code = 'EACCES';
       throw e;
+    }
+
+    // Fast tiny-thumbnail path: serves Telegram's embedded thumb (~15-40 KB) in memory (0 B DiskCache, 0 Transfers noise!)
+    if (isThumb && !isEncrypted && (node.parts || []).length === 1 && typeof this.state.tg.readThumbnailBuffer === 'function') {
+      let thumbAborted = false;
+      res.on('close', () => { thumbAborted = true; });
+      const thumbBuf = await this.state.tg.readThumbnailBuffer(node.parts[0], () => thumbAborted);
+      if (thumbAborted || res.destroyed) return;
+      if (thumbBuf && thumbBuf.length) {
+        res.writeHead(200, {
+          'Content-Type': 'image/jpeg',
+          'Content-Length': thumbBuf.length,
+          'Cache-Control': 'private, max-age=600',
+        });
+        return res.end(req.method === 'HEAD' ? undefined : thumbBuf);
+      }
+      if (urlObj.searchParams.get('onlyEmbedded') === '1') {
+        res.writeHead(204, { 'Cache-Control': 'private, max-age=300' });
+        return res.end();
+      }
+    } else if (isThumb && urlObj.searchParams.get('onlyEmbedded') === '1') {
+      res.writeHead(204, { 'Cache-Control': 'private, max-age=300' });
+      return res.end();
     }
 
     const size = Number(node.size) || 0;
@@ -1043,17 +1076,19 @@ class ApiServer {
     res.writeHead(status, headers);
     if (req.method === 'HEAD' || size === 0) return res.end();
 
-    const transfer = this.state.trackTransfer('download', fileName, end - start + 1);
+    const transfer = isThumb ? null : this.state.trackTransfer('download', fileName, end - start + 1);
     let aborted = false;
     res.on('close', () => {
       aborted = true;
     });
 
     try {
-      for await (const buf of this.state.tg.readFileRange(node.parts || [], start, end)) {
+      for await (const buf of this.state.tg.readFileRange(node.parts || [], start, end, () => aborted, isThumb)) {
         if (aborted) break;
-        transfer.done += buf.length;
-        this.state.emitThrottled();
+        if (transfer) {
+          transfer.done += buf.length;
+          this.state.emitThrottled();
+        }
         if (!res.write(buf)) {
           await new Promise((r) => {
             const done = () => {
@@ -1066,7 +1101,7 @@ class ApiServer {
           });
         }
       }
-      res.end();
+      if (!res.writableEnded) res.end();
     } catch (err) {
       this.log(`Download failed for ${targetPath}:`, err.message);
       if (!res.headersSent) {
@@ -1075,7 +1110,7 @@ class ApiServer {
         res.destroy(err);
       }
     } finally {
-      this.state.finishTransfer(transfer);
+      if (transfer) this.state.finishTransfer(transfer);
     }
   }
 }
