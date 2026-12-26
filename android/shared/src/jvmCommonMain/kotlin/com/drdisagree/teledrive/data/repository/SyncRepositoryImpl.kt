@@ -87,14 +87,16 @@ class SyncRepositoryImpl(
     @Volatile
     private var lastFullSyncAt = 0L
 
+    private val lastWindowsIndexRev = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
     override suspend fun fullResync(): AppResult<SyncStats> =
         runSync(incremental = false).also {
-            activeChannel.id()?.let { chatId -> importWindowsFolders(chatId) }
+            activeChannel.id()?.let { chatId -> importWindowsFolders(chatId, force = true) }
         }
 
     override suspend fun incrementalSync(): AppResult<SyncStats> =
         runSync(incremental = true).also {
-            activeChannel.id()?.let { chatId -> importWindowsFolders(chatId) }
+            activeChannel.id()?.let { chatId -> importWindowsFolders(chatId, force = false) }
         }
 
     override suspend fun syncOnStart(): AppResult<SyncStats> {
@@ -114,20 +116,26 @@ class SyncRepositoryImpl(
     }
 
     /**
-     * Imports folder structure AND organizes every matching file into its exact
-     * Windows TeleStore folder (from `teledisco-indice.json`) so Android's Files
-     * screen mirrors Windows instead of showing raw unorganized files.
+     * Imports folder structure AND organizes matching MAIN-CHANNEL files into their exact
+     * Windows TeleStore folders (skipping external-chat entries to prevent cross-chat collisions
+     * and caching `snapshot.rev` so refreshes stay instant!).
      */
-    private suspend fun importWindowsFolders(chatId: Long) {
+    private suspend fun importWindowsFolders(chatId: Long, force: Boolean = false) {
         if (chatId == 0L) return
         runCatching {
             val snapshot = telegramClient.readWindowsIndexSnapshot(chatId) ?: return@runCatching
+            val prevRev = lastWindowsIndexRev[chatId]
+            if (!force && prevRev != null && prevRev == snapshot.rev) {
+                SafeLog.d(TAG, "Windows sync skipped (rev ${snapshot.rev} unchanged).")
+                return@runCatching
+            }
             val allPaths = LinkedHashSet<String>()
             snapshot.folders.forEach { raw ->
                 val clean = raw.trim('/').trim()
                 if (clean.isNotEmpty()) allPaths.add(clean)
             }
             snapshot.files.forEach { entry ->
+                if (entry.isExternal) return@forEach
                 val cleanParent = entry.parent.trim('/').trim()
                 if (cleanParent.isNotEmpty()) allPaths.add(cleanParent)
             }
@@ -139,7 +147,7 @@ class SyncRepositoryImpl(
                 }
             }
 
-            // Assign every existing TDLib file inside this chat to its matching Windows folder!
+            // Build lookup maps ONLY for main-channel files, verifying size match to stop ANY wrong-folder moves!
             val liveFiles = fileDao.liveFilesInChat(chatId)
             val byServerMsgId = HashMap<Long, MutableList<FileEntity>>()
             val byNameAndSize = HashMap<String, MutableList<FileEntity>>()
@@ -155,11 +163,20 @@ class SyncRepositoryImpl(
             val movesByFolder = HashMap<String, MutableList<String>>()
             var assigned = 0
             for (entry in snapshot.files) {
+                if (entry.isExternal) continue
                 val cleanParent = entry.parent.trim('/').trim()
                 val targetFolderId = folderIdMap[cleanParent] ?: continue
                 val matched = mutableListOf<FileEntity>()
                 for (part in entry.parts) {
-                    byServerMsgId[part.msgId]?.let { matched.addAll(it) }
+                    if (part.isExternalChat) continue
+                    val candidates = byServerMsgId[part.msgId] ?: continue
+                    // Require size match (or multi-part slice size match) so collisions NEVER move personal photos!
+                    matched.addAll(
+                        candidates.filter { f ->
+                            val expectedSize = if (part.plainSize > 0) part.plainSize else part.size
+                            expectedSize <= 0L || f.sizeBytes == expectedSize || f.sizeBytes == entry.size
+                        }
+                    )
                 }
                 if (matched.isEmpty()) {
                     byNameAndSize["${entry.name.lowercase()}:${entry.size}"]?.let { matched.addAll(it) }
@@ -177,9 +194,8 @@ class SyncRepositoryImpl(
                     runCatching { fileDao.move(batch, targetFolderId, now) }
                 }
             }
-            if (allPaths.isNotEmpty() || assigned > 0) {
-                SafeLog.d(TAG, "Windows sync: ${allPaths.size} folder(s) ensured, $assigned file(s) organized into folders.")
-            }
+            lastWindowsIndexRev[chatId] = snapshot.rev
+            SafeLog.d(TAG, "Windows sync rev=${snapshot.rev}: ${allPaths.size} folder(s), $assigned file(s) organized.")
         }
     }
 

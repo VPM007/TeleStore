@@ -866,6 +866,108 @@ class TdLibTelegramClient(
         return WindowsIndexBridge.parse(raw)
     }
 
+    override suspend fun listChatMediaForStream(sourceChatId: Long, limit: Int): List<TelegramStreamItem> {
+        awaitAuthorized()
+        val filters = listOf(
+            TdApi.SearchMessagesFilterPhotoAndVideo(),
+            TdApi.SearchMessagesFilterDocument(),
+            TdApi.SearchMessagesFilterAudio()
+        )
+        val out = mutableListOf<TelegramStreamItem>()
+        val seen = HashSet<Long>()
+        for (filter in filters) {
+            if (out.size >= limit) break
+            val res = runCatching {
+                send(
+                    TdApi.SearchChatMessages(
+                        sourceChatId,
+                        null,
+                        "",
+                        null,
+                        0L,
+                        0,
+                        (limit - out.size).coerceAtMost(60),
+                        filter
+                    )
+                )
+            }.getOrNull() ?: continue
+            for (msg in res.messages) {
+                if (!seen.add(msg.id)) continue
+                val item: TelegramStreamItem? = when (val c = msg.content) {
+                    is TdApi.MessagePhoto -> {
+                        val best = c.photo.sizes.maxByOrNull { it.width * it.height }
+                        best?.let {
+                            TelegramStreamItem(
+                                messageId = msg.id,
+                                tdFileId = it.photo.id,
+                                name = "photo_${msg.id}.jpg",
+                                sizeBytes = it.photo.size.toLong(),
+                                mimeType = "image/jpeg",
+                                kind = "photo"
+                            )
+                        }
+                    }
+                    is TdApi.MessageVideo -> {
+                        val v = c.video
+                        TelegramStreamItem(
+                            messageId = msg.id,
+                            tdFileId = v.video.id,
+                            name = v.fileName.ifBlank { "video_${msg.id}.mp4" },
+                            sizeBytes = v.video.size.toLong(),
+                            mimeType = v.mimeType.ifBlank { "video/mp4" },
+                            kind = "video"
+                        )
+                    }
+                    is TdApi.MessageAudio -> {
+                        val a = c.audio
+                        TelegramStreamItem(
+                            messageId = msg.id,
+                            tdFileId = a.audio.id,
+                            name = a.fileName.ifBlank { "audio_${msg.id}.mp3" },
+                            sizeBytes = a.audio.size.toLong(),
+                            mimeType = a.mimeType.ifBlank { "audio/mpeg" },
+                            kind = "audio"
+                        )
+                    }
+                    is TdApi.MessageDocument -> {
+                        val d = c.document
+                        val mime = d.mimeType.ifBlank { "application/octet-stream" }
+                        val kind = when {
+                            mime.startsWith("video/") -> "video"
+                            mime.startsWith("image/") -> "photo"
+                            mime.startsWith("audio/") -> "audio"
+                            else -> "document"
+                        }
+                        TelegramStreamItem(
+                            messageId = msg.id,
+                            tdFileId = d.document.id,
+                            name = d.fileName.ifBlank { "file_${msg.id}" },
+                            sizeBytes = d.document.size.toLong(),
+                            mimeType = mime,
+                            kind = kind
+                        )
+                    }
+                    else -> null
+                }
+                if (item != null) out.add(item)
+            }
+        }
+        return out
+    }
+
+    override suspend fun downloadStreamTempFile(tdFileId: Int): String? {
+        awaitAuthorized()
+        var downloaded = runCatching {
+            send(TdApi.DownloadFile(tdFileId, 32, 0, 0, true))
+        }.getOrNull() ?: return null
+        var tries = 0
+        while (downloaded.local?.isDownloadingCompleted != true && tries++ < 60) {
+            delay(500.milliseconds)
+            downloaded = runCatching { send(TdApi.GetFile(tdFileId)) }.getOrNull() ?: break
+        }
+        return downloaded.local?.path?.takeIf { it.isNotEmpty() && java.io.File(it).exists() }
+    }
+
     private suspend fun listStorageChannelsInternal() = Unit
 
     private fun isDriveTitle(title: String): Boolean =

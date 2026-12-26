@@ -186,10 +186,25 @@ interface TelegramClient {
 
     /** Finds & parses Windows TeleStore's `teledisco-indice.json` inside the given channel. */
     suspend fun readWindowsIndexSnapshot(chatId: Long): WindowsIndexSnapshot? = null
+
+    /** Incognito preview: lists media in any Telegram chat without saving to DB or cloud (0 GB). */
+    suspend fun listChatMediaForStream(sourceChatId: Long, limit: Int = 80): List<TelegramStreamItem> = emptyList()
+
+    /** Downloads one media item to TDLib temp cache for incognito viewing (zero DB/cloud trace). */
+    suspend fun downloadStreamTempFile(tdFileId: Int): String? = null
 }
 
 data class TelegramChatSummary(
     val chatId: Long,
     val title: String,
     val kind: String
+)
+
+data class TelegramStreamItem(
+    val messageId: Long,
+    val tdFileId: Int,
+    val name: String,
+    val sizeBytes: Long,
+    val mimeType: String,
+    val kind: String // photo | video | audio | document
 )
