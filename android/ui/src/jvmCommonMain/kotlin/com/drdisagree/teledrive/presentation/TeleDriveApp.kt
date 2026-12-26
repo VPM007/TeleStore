@@ -271,9 +271,9 @@ private fun MainScaffold(
     val currentDestination = backStackEntry?.destination
 
     val windowSizeClass = currentWindowAdaptiveInfoV2().windowSizeClass
-    val useRail = windowSizeClass.isWidthAtLeastBreakpoint(
-        WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND
-    )
+    // Keep standard Android bottom bar on ALL phones (portrait & landscape); only use side rail on tablets/desktops (>= 600x600 dp).
+    val useRail = windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND) &&
+        windowSizeClass.isHeightAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND)
     val isTopLevel = TopLevelDestination.entries.any { destination ->
         currentDestination.belongsTo(destination, useRail)
     }

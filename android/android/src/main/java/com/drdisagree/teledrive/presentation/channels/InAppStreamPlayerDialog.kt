@@ -325,7 +325,12 @@ fun InAppStreamPlayerDialog(
         onDispose {
             runCatching {
                 insets?.show(WindowInsetsCompat.Type.systemBars())
-                activity?.requestedOrientation = prevOrientation
+                val currentlyLandscape = activity?.resources?.configuration?.orientation == Configuration.ORIENTATION_LANDSCAPE
+                activity?.requestedOrientation = if (prevOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED && currentlyLandscape) {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                } else {
+                    prevOrientation
+                }
             }
         }
     }
