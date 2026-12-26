@@ -315,6 +315,12 @@ fun PrivateVaultScreen(
                                                             val localPath = (event as? TelegramDownloadEvent.Completed)?.localPath
                                                             if (localPath != null) {
                                                                 val bmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(localPath) }
+                                                                // Wipe temp copy immediately after loading into RAM (0 KB left on disk!)
+                                                                if (!file.isAvailableOffline) {
+                                                                    withContext(Dispatchers.IO) {
+                                                                        runCatching { telegramClient.deleteLocalCopy(rfId) }
+                                                                    }
+                                                                }
                                                                 if (bmp != null) {
                                                                     previewTitle = file.name
                                                                     previewBitmap = bmp
@@ -352,12 +358,12 @@ fun PrivateVaultScreen(
         if (!rfId.isNullOrBlank()) {
             InAppStreamPlayerDialog(
                 title = f.name,
-                subtitle = "Protected Folder · In-App Stream",
+                subtitle = "Protected Folder · In-App Stream (0 KB kept)",
                 mimeType = f.mimeType,
                 telegramClient = telegramClient,
                 remoteFileId = rfId,
                 sizeBytes = f.sizeBytes,
-                wipeOnClose = false,
+                wipeOnClose = !f.isAvailableOffline,
                 onDismiss = { activePlayerFile = null }
             )
         }

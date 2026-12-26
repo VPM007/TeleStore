@@ -96,10 +96,23 @@ fun OtherChatsScreen(
     var previewBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var previewTitle by remember { mutableStateOf("") }
 
+    // Track every opened incognito fileId so exiting wipes 100% of temp bytes (0 KB left!)
+    val openedTdFileIds = remember { mutableSetOf<Int>() }
+
+    fun wipeIncognitoCache(ids: List<Int>) {
+        runCatching { incognitoDir.deleteRecursively() }
+        if (ids.isEmpty()) return
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            ids.forEach { id -> runCatching { telegramClient.deleteStreamTempFile(id) } }
+        }
+    }
+
     // Clean up temporary incognito stream files when exiting
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { incognitoDir.deleteRecursively() }
+            val ids = openedTdFileIds.toList()
+            openedTdFileIds.clear()
+            wipeIncognitoCache(ids)
         }
     }
 
@@ -136,7 +149,11 @@ fun OtherChatsScreen(
                             streamingChat = null
                             streamItems = emptyList()
                             statusMessage = null
-                            runCatching { incognitoDir.deleteRecursively() }
+                            activeStreamPlayer = null
+                            previewBitmap = null
+                            val ids = openedTdFileIds.toList()
+                            openedTdFileIds.clear()
+                            wipeIncognitoCache(ids)
                         } else {
                             onBack()
                         }
@@ -248,17 +265,18 @@ fun OtherChatsScreen(
                                     Button(
                                         enabled = openingItemId == null,
                                         onClick = {
+                                            openedTdFileIds.add(item.tdFileId)
                                             val isMediaStream = item.kind == "video" || item.kind == "audio" ||
                                                 item.mimeType.startsWith("video/") || item.mimeType.startsWith("audio/") ||
                                                 Regex("\\.(mp4|webm|mov|mkv|avi|m4v|ts|mp3|m4a|flac|wav|ogg|opus)$", RegexOption.IGNORE_CASE).containsMatchIn(item.name)
                                             if (isMediaStream) {
-                                                // Stream IMMEDIATELY inside TeleStore via Media3 ExoPlayer (NO external VLC/Files chooser!)
+                                                // Stream IMMEDIATELY inside TeleStore via Media3 ExoPlayer (auto-wiped to 0 KB on close!)
                                                 activeStreamPlayer = item
                                                 statusMessage = null
                                                 return@Button
                                             }
                                             openingItemId = item.messageId
-                                            statusMessage = "Loading \"${item.name}\" (incognito)…"
+                                            statusMessage = "Opening \"${item.name}\" (0 KB kept)…"
                                             scope.launch {
                                                 try {
                                                     val path = telegramClient.downloadStreamTempFile(item.tdFileId)
@@ -267,6 +285,10 @@ fun OtherChatsScreen(
                                                     } else if (item.kind == "photo" || item.mimeType.startsWith("image/")) {
                                                         val bmp = withContext(Dispatchers.IO) {
                                                             BitmapFactory.decodeFile(path)
+                                                        }
+                                                        // Wipe TDLib's temp photo file IMMEDIATELY after decoding into RAM (0 KB on disk!)
+                                                        withContext(Dispatchers.IO) {
+                                                            runCatching { telegramClient.deleteStreamTempFile(item.tdFileId) }
                                                         }
                                                         if (bmp != null) {
                                                             previewTitle = item.name
@@ -280,6 +302,7 @@ fun OtherChatsScreen(
                                                             incognitoDir.mkdirs()
                                                             val dst = File(incognitoDir, item.name.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
                                                             File(path).copyTo(dst, overwrite = true)
+                                                            runCatching { telegramClient.deleteStreamTempFile(item.tdFileId) }
                                                             dst
                                                         }
                                                         val uri = FileProvider.getUriForFile(

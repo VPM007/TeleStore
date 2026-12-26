@@ -970,6 +970,15 @@ class TdLibTelegramClient(
 
     override suspend fun deleteStreamTempFile(tdFileId: Int) {
         runCatching { send(TdApi.CancelDownloadFile(tdFileId, false)) }
+        runCatching {
+            val localPath = send(TdApi.GetFile(tdFileId)).local?.path
+            send(TdApi.DeleteFile(tdFileId))
+            if (!localPath.isNullOrEmpty()) {
+                java.io.File(localPath).takeIf { it.exists() }?.delete()
+            }
+        }
+        // Retry once after TDLib releases any active reader handle (handles mid-video close!)
+        delay(150.milliseconds)
         runCatching { send(TdApi.DeleteFile(tdFileId)) }
     }
 

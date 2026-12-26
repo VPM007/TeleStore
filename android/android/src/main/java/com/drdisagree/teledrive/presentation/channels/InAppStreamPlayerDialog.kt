@@ -247,9 +247,16 @@ fun InAppStreamPlayerDialog(
         onDispose {
             exoPlayer.removeListener(listener)
             exoPlayer.release()
-            if (wipeOnClose && tdFileId != null) {
+            if (wipeOnClose) {
                 CoroutineScope(Dispatchers.IO).launch {
-                    runCatching { telegramClient.deleteStreamTempFile(tdFileId) }
+                    if (tdFileId != null) {
+                        runCatching { telegramClient.deleteStreamTempFile(tdFileId) }
+                    } else if (!remoteFileId.isNullOrBlank()) {
+                        kotlinx.coroutines.delay(150.milliseconds)
+                        runCatching { telegramClient.deleteLocalCopy(remoteFileId) }
+                        kotlinx.coroutines.delay(150.milliseconds)
+                        runCatching { telegramClient.deleteLocalCopy(remoteFileId) }
+                    }
                 }
             }
         }
