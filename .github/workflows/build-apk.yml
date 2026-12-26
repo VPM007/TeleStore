@@ -14,6 +14,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -33,7 +35,7 @@ jobs:
             echo "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
             echo "Restored persistent signing keystore for seamless in-place APK updates."
           else
-            echo "No ANDROID_KEYSTORE_BASE64 secret set; using temporary debug keystore."
+            echo "Using committed project telestore-debug.keystore for consistent in-place APK updates."
           fi
 
       - name: Ensure gradlew is executable
@@ -52,3 +54,16 @@ jobs:
         with:
           name: TeleStore-Android-APK
           path: TeleStore-Android.apk
+
+      - name: Publish GitHub Release for in-app Auto-Update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APP_VER="$(grep -E '^appVersion\s*=' android/gradle/libs.versions.toml | head -1 | cut -d'"' -f2)"
+          TAG="v${APP_VER}"
+          gh release delete "$TAG" --yes 2>/dev/null || true
+          git push origin ":refs/tags/$TAG" 2>/dev/null || true
+          gh release create "$TAG" TeleStore-Android.apk \
+            --target "${{ github.sha }}" \
+            --title "TeleStore Android v${APP_VER}" \
+            --notes "Automated TeleStore Android build (${GITHUB_SHA::7})."

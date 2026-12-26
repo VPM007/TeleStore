@@ -702,6 +702,7 @@ class TdLibTelegramClient(
 
     override suspend fun listAllUserChats(query: String): List<TelegramChatSummary> {
         awaitAuthorized()
+        val meId = runCatching { send(TdApi.GetMe()).id }.getOrNull()
         val ids = LinkedHashSet<Long>()
         val trimmed = query.trim()
         if (trimmed.isNotEmpty()) {
@@ -718,19 +719,59 @@ class TdLibTelegramClient(
         val list = ids.mapNotNull { chatId ->
             runCatching {
                 val chat = send(TdApi.GetChat(chatId))
-                val kind = when (val t = chat.type) {
-                    is TdApi.ChatTypeSupergroup -> if (t.isChannel) "Channel" else "Group"
+                var resolvedTitle = chat.title.orEmpty().trim()
+                var username: String? = null
+                val baseKind = when (val t = chat.type) {
+                    is TdApi.ChatTypeSupergroup -> {
+                        val sg = runCatching { send(TdApi.GetSupergroup(t.supergroupId)) }.getOrNull()
+                        username = sg?.usernames?.activeUsernames?.firstOrNull()
+                        if (resolvedTitle.isBlank() && !username.isNullOrBlank()) {
+                            resolvedTitle = "@$username"
+                        }
+                        if (t.isChannel) "Channel" else "Group"
+                    }
                     is TdApi.ChatTypeBasicGroup -> "Group"
-                    is TdApi.ChatTypePrivate -> "Chat"
+                    is TdApi.ChatTypePrivate -> {
+                        if (meId != null && t.userId == meId) {
+                            resolvedTitle = "Saved Messages"
+                            "Saved Messages"
+                        } else {
+                            val user = runCatching { send(TdApi.GetUser(t.userId)) }.getOrNull()
+                            username = user?.usernames?.activeUsernames?.firstOrNull()
+                            if (resolvedTitle.isBlank() && user != null) {
+                                resolvedTitle = listOf(user.firstName, user.lastName)
+                                    .filter { !it.isNullOrBlank() }
+                                    .joinToString(" ")
+                                    .ifBlank { username?.let { "@$it" }.orEmpty() }
+                            }
+                            "Private Chat"
+                        }
+                    }
                     else -> "Other"
                 }
-                TelegramChatSummary(chatId = chat.id, title = chat.title, kind = kind)
+                // Drop deleted/empty placeholder chats so blank rows never sort to the top!
+                if (resolvedTitle.isBlank()) return@runCatching null
+                val kindLabel = if (!username.isNullOrBlank() && baseKind != "Saved Messages") {
+                    "$baseKind · @$username"
+                } else {
+                    baseKind
+                }
+                TelegramChatSummary(chatId = chat.id, title = resolvedTitle, kind = kindLabel)
             }.getOrNull()
         }
-        if (trimmed.isEmpty()) return list.sortedBy { it.title.lowercase() }
+        if (trimmed.isEmpty()) {
+            return list.sortedWith(
+                compareBy<TelegramChatSummary>(
+                    { it.title != "Saved Messages" },
+                    { it.title.lowercase() }
+                )
+            )
+        }
         val qLower = trimmed.lowercase()
         return list
-            .filter { it.title.lowercase().contains(qLower) }
+            .filter {
+                it.title.lowercase().contains(qLower) || it.kind.lowercase().contains(qLower)
+            }
             .sortedWith(
                 compareBy<TelegramChatSummary>(
                     { !it.title.lowercase().startsWith(qLower) },
@@ -752,6 +793,7 @@ class TdLibTelegramClient(
         )
         var synced = 0
         for (filter in filters) {
+            if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) return synced
             if (synced >= maxItems) break
             val res = runCatching {
                 send(
@@ -798,19 +840,27 @@ class TdLibTelegramClient(
                     null,
                     0L,
                     0,
-                    5,
+                    20,
                     TdApi.SearchMessagesFilterDocument()
                 )
             )
         }.getOrNull() ?: return null
-        val docMsg = found.messages.firstOrNull { msg ->
-            val doc = (msg.content as? TdApi.MessageDocument)?.document
-            doc?.fileName == WindowsIndexBridge.INDEX_FILE_NAME
-        } ?: return null
+        val docMsg = found.messages
+            .filter { msg ->
+                val doc = (msg.content as? TdApi.MessageDocument)?.document
+                doc?.fileName == WindowsIndexBridge.INDEX_FILE_NAME
+            }
+            .maxByOrNull { it.date }
+            ?: return null
         val file = (docMsg.content as TdApi.MessageDocument).document.document
-        val downloaded = runCatching {
+        var downloaded = runCatching {
             send(TdApi.DownloadFile(file.id, 32, 0, 0, true))
         }.getOrNull() ?: return null
+        var tries = 0
+        while (downloaded.local?.isDownloadingCompleted != true && tries++ < 20) {
+            delay(500.milliseconds)
+            downloaded = runCatching { send(TdApi.GetFile(file.id)) }.getOrNull() ?: break
+        }
         val localPath = downloaded.local?.path?.takeIf { it.isNotEmpty() } ?: return null
         val raw = runCatching { java.io.File(localPath).readText(Charsets.UTF_8) }.getOrNull() ?: return null
         return WindowsIndexBridge.parse(raw)

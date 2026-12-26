@@ -1,8 +1,8 @@
 [versions]
 #noinspection UnusedVersionCatalogEntry
-appVersion = "3.18.0"
+appVersion = "3.19.0"
 #noinspection UnusedVersionCatalogEntry
-appVersionCode = "21"
+appVersionCode = "22"
 agp = "9.4.1"
 kotlin = "2.4.20"
 ksp = "2.3.11"

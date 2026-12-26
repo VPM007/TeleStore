@@ -3,6 +3,7 @@ package com.drdisagree.teledrive.core.telegram
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -10,8 +11,9 @@ import kotlinx.serialization.json.longOrNull
 
 /**
  * Reader for the Windows TeleStore cloud index file (`teledisco-indice.json`).
- * Parses folders, multi-part file mappings, sizes, MIME types, and timestamps
- * so Android can stay aligned with files uploaded from Windows TeleStore.exe.
+ * Supports BOTH:
+ *  - TeleStore v2 format: `{ "v": 2, "rev": ..., "nodes": [ { "path": "/folder/file", "type": "file"|"dir", ... } ] }`
+ *  - Legacy map format:   `{ "rev": ..., "entries": { "/path": { ... } } }`
  */
 data class WindowsIndexPart(
     val msgId: Long,
@@ -48,19 +50,22 @@ object WindowsIndexBridge {
         return runCatching {
             val root = json.parseToJsonElement(rawJson).jsonObject
             val rev = root["rev"]?.jsonPrimitive?.longOrNull ?: 0L
-            val folders = mutableListOf<String>()
+            val folders = LinkedHashSet<String>()
             val files = mutableListOf<WindowsIndexEntry>()
 
-            val entriesObj = (root["entries"] as? JsonObject) ?: (root["files"] as? JsonObject) ?: JsonObject(emptyMap())
-            for ((pathKey, value) in entriesObj) {
-                val obj = value as? JsonObject ?: continue
-                val type = obj["type"]?.jsonPrimitive?.contentOrNull
+            fun processNode(pathKey: String, obj: JsonObject) {
+                if (pathKey.isBlank() || pathKey == "/") return
+                val trashed = obj["trashed"]?.jsonPrimitive?.booleanOrNull == true
+                if (trashed) return
+                val normPath = if (pathKey.startsWith('/')) pathKey else "/$pathKey"
+                val type = obj["type"]?.jsonPrimitive?.contentOrNull?.lowercase()
                 if (type == "dir" || type == "folder") {
-                    folders.add(pathKey)
-                    continue
+                    folders.add(normPath)
+                    return
                 }
-                val cleanName = pathKey.substringAfterLast('/').ifEmpty { pathKey }
-                val parentPath = pathKey.substringBeforeLast('/', "").ifEmpty { "/" }
+                val cleanName = normPath.substringAfterLast('/').ifEmpty { normPath }
+                val parentPath = normPath.substringBeforeLast('/', "").ifEmpty { "/" }
+                if (parentPath != "/") folders.add(parentPath)
                 val size = obj["size"]?.jsonPrimitive?.longOrNull ?: 0L
                 val plainSize = obj["plainSize"]?.jsonPrimitive?.longOrNull ?: size
                 val mime = obj["mime"]?.jsonPrimitive?.contentOrNull ?: "application/octet-stream"
@@ -75,7 +80,7 @@ object WindowsIndexBridge {
                 }
                 files.add(
                     WindowsIndexEntry(
-                        path = pathKey,
+                        path = normPath,
                         name = cleanName,
                         parent = parentPath,
                         size = size,
@@ -86,6 +91,26 @@ object WindowsIndexBridge {
                     )
                 )
             }
+
+            // Primary TeleStore Windows format: "nodes" is a JsonArray of node objects
+            val nodesArr = root["nodes"] as? JsonArray
+            if (nodesArr != null) {
+                for (el in nodesArr) {
+                    val obj = el as? JsonObject ?: continue
+                    val p = obj["path"]?.jsonPrimitive?.contentOrNull ?: continue
+                    processNode(p, obj)
+                }
+            }
+
+            // Legacy fallback: "entries" or "files" as JsonObject
+            val entriesObj = (root["entries"] as? JsonObject) ?: (root["files"] as? JsonObject)
+            if (entriesObj != null) {
+                for ((pathKey, value) in entriesObj) {
+                    val obj = value as? JsonObject ?: continue
+                    processNode(pathKey, obj)
+                }
+            }
+
             WindowsIndexSnapshot(rev = rev, folders = folders.sorted(), files = files.sortedBy { it.path })
         }.getOrNull()
     }

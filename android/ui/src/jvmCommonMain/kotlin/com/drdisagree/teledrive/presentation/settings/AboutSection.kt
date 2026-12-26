@@ -85,6 +85,12 @@ fun AboutSection(state: SettingsUiState, viewModel: SettingsViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
+        Text(
+            text = "Designed and Developed by MK",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.Center
+        )
     }
 
     SettingsSectionTitle(stringResource(Res.string.about_section_updates))
