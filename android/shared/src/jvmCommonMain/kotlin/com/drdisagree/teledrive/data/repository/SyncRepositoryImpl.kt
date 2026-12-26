@@ -124,6 +124,10 @@ class SyncRepositoryImpl(
         if (chatId == 0L) return
         runCatching {
             val snapshot = telegramClient.readWindowsIndexSnapshot(chatId) ?: return@runCatching
+            // Keep Android's Private Vault password hash synced with Windows!
+            if (snapshot.privateVault != null) {
+                com.drdisagree.teledrive.core.telegram.PrivateVaultVerifier.activeMeta = snapshot.privateVault
+            }
             val prevRev = lastWindowsIndexRev[chatId]
             if (!force && prevRev != null && prevRev == snapshot.rev) {
                 SafeLog.d(TAG, "Windows sync skipped (rev ${snapshot.rev} unchanged).")
@@ -189,9 +193,17 @@ class SyncRepositoryImpl(
                 }
             }
             val now = System.currentTimeMillis()
+            val privateFolderIds = folderIdMap.entries
+                .filter { (pathKey, _) -> com.drdisagree.teledrive.core.telegram.WindowsIndexBridge.isPrivateVaultPath(pathKey) }
+                .map { it.value }
+                .toSet()
             for ((targetFolderId, ids) in movesByFolder) {
+                val isVaultFolder = targetFolderId in privateFolderIds
                 ids.chunked(200).forEach { batch ->
-                    runCatching { fileDao.move(batch, targetFolderId, now) }
+                    runCatching {
+                        fileDao.move(batch, targetFolderId, now)
+                        if (isVaultFolder) fileDao.setHidden(batch, true)
+                    }
                 }
             }
             lastWindowsIndexRev[chatId] = snapshot.rev

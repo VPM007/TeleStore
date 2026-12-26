@@ -6,15 +6,25 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 /**
+ * Cross-platform Private Vault password metadata synced inside `teledisco-indice.json`
+ * (`meta.privateVault`). Uses PBKDF2-HMAC-SHA256 (100,000 iterations) — verified on JVM/Android
+ * via [PrivateVaultVerifier].
+ */
+data class PrivateVaultMeta(
+    val algo: String,
+    val iter: Int,
+    val salt: String,
+    val hash: String
+)
+
+/**
  * Reader for the Windows TeleStore cloud index file (`teledisco-indice.json`).
- * Supports TeleStore v2 `nodes` arrays and legacy `entries`/`files` maps.
- * Tracks `isExternalChat` per part so files imported from external Telegram chats
- * NEVER collide with main-channel message IDs!
  */
 data class WindowsIndexPart(
     val msgId: Long,
@@ -38,15 +48,23 @@ data class WindowsIndexEntry(
 data class WindowsIndexSnapshot(
     val rev: Long,
     val folders: List<String>,
-    val files: List<WindowsIndexEntry>
+    val files: List<WindowsIndexEntry>,
+    val privateVault: PrivateVaultMeta? = null
 )
 
 object WindowsIndexBridge {
     const val INDEX_FILE_NAME = "teledisco-indice.json"
+    const val PRIVATE_VAULT_ROOT = "Private Vault"
 
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
+    }
+
+    fun isPrivateVaultPath(path: String): Boolean {
+        val clean = path.replace('\\', '/').trim('/').trim()
+        return clean.equals(PRIVATE_VAULT_ROOT, ignoreCase = true) ||
+            clean.startsWith("$PRIVATE_VAULT_ROOT/", ignoreCase = true)
     }
 
     fun parse(rawJson: String): WindowsIndexSnapshot? {
@@ -56,6 +74,17 @@ object WindowsIndexBridge {
             val folders = LinkedHashSet<String>()
             val files = mutableListOf<WindowsIndexEntry>()
 
+            // Parse synced Private Vault salted PBKDF2-SHA256 hash if configured on Windows
+            val metaObj = root["meta"] as? JsonObject
+            val pvObj = metaObj?.get("privateVault") as? JsonObject
+            val privateVault = pvObj?.let {
+                val salt = it["salt"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val hash = it["hash"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val iter = it["iter"]?.jsonPrimitive?.intOrNull ?: 100_000
+                val algo = it["algo"]?.jsonPrimitive?.contentOrNull ?: "pbkdf2-sha256"
+                if (salt.isNotBlank() && hash.isNotBlank()) PrivateVaultMeta(algo, iter, salt, hash) else null
+            }
+
             fun processNode(pathKey: String, obj: JsonObject) {
                 if (pathKey.isBlank() || pathKey == "/") return
                 val trashed = obj["trashed"]?.jsonPrimitive?.booleanOrNull == true
@@ -63,7 +92,6 @@ object WindowsIndexBridge {
                 val normPath = if (pathKey.startsWith('/')) pathKey else "/$pathKey"
                 val type = obj["type"]?.jsonPrimitive?.contentOrNull?.lowercase()
                 if (type == "dir" || type == "folder") {
-                    // Only keep non-external cloud folders here
                     if (!normPath.startsWith("/Telegram/", ignoreCase = true) && !normPath.equals("/Telegram", ignoreCase = true)) {
                         folders.add(normPath)
                     }
@@ -79,8 +107,7 @@ object WindowsIndexBridge {
                     val isExt = chatEl != null && chatEl !is JsonNull
                     WindowsIndexPart(msgId = msgId, size = pSize, plainSize = pPlain, isExternalChat = isExt)
                 }
-                val isExternalEntry = parts.isNotEmpty() && parts.all { it.isExternalChat }
-                if (isExternalEntry) return // Never map external-chat msgIds onto main channel personal photos!
+                if (parts.isNotEmpty() && parts.all { it.isExternalChat }) return
 
                 val cleanName = normPath.substringAfterLast('/').ifEmpty { normPath }
                 val parentPath = normPath.substringBeforeLast('/', "").ifEmpty { "/" }
@@ -121,7 +148,12 @@ object WindowsIndexBridge {
                 }
             }
 
-            WindowsIndexSnapshot(rev = rev, folders = folders.sorted(), files = files.sortedBy { it.path })
+            WindowsIndexSnapshot(
+                rev = rev,
+                folders = folders.sorted(),
+                files = files.sortedBy { it.path },
+                privateVault = privateVault
+            )
         }.getOrNull()
     }
 }
