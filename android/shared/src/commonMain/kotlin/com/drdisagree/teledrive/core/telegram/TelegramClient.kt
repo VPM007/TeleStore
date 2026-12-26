@@ -195,6 +195,15 @@ interface TelegramClient {
 
     /** Cancels and wipes a temporary incognito stream file from TDLib local cache. */
     suspend fun deleteStreamTempFile(tdFileId: Int) = Unit
+
+    /** Resolves a Windows index message reference (main channel OR external/saved chat) into a live streamable item. */
+    suspend fun resolveStreamItemByServerMessage(
+        storageChatId: Long,
+        part: WindowsIndexPart,
+        fallbackName: String,
+        fallbackMime: String,
+        fallbackSize: Long
+    ): TelegramStreamItem? = null
 }
 
 data class TelegramChatSummary(

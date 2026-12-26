@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -52,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.core.telegram.PrivateVaultVerifier
 import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.telegram.TelegramDownloadEvent
+import com.drdisagree.teledrive.core.telegram.TelegramStreamItem
+import com.drdisagree.teledrive.core.telegram.WindowsIndexEntry
 import com.drdisagree.teledrive.data.local.dao.FileDao
 import com.drdisagree.teledrive.data.local.entity.FileEntity
 import com.drdisagree.teledrive.presentation.channels.InAppStreamPlayerDialog
@@ -61,11 +64,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
+private data class VaultDisplayItem(
+    val key: String,
+    val name: String,
+    val relPath: String,
+    val sizeBytes: Long,
+    val mimeType: String,
+    val localEntity: FileEntity? = null,
+    val winEntry: WindowsIndexEntry? = null
+)
+
 /**
  * Password-locked Protected Folder viewer on Android.
- * Uses the EXACT same PBKDF2-HMAC-SHA256 (100,000 iter) password synced from Windows
- * `teledisco-indice.json` (`meta.privateVault`). Always locked on entry and exit;
- * displays 0 files / 0 B until unlocked.
+ * - Uses the EXACT same PBKDF2-HMAC-SHA256 (100,000 iter) password synced from Windows.
+ * - Reads Windows' `teledisco-indice.json` `vaultFiles` directly so EVERY file inside Windows
+ *   `/Private Vault` (including subfolders & synced external chats!) appears immediately after unlock.
+ * - Always locked on entry and exit; displays `0 files · 0 B` until unlocked.
+ * - Opens photos/videos/audio directly inside TeleStore (VLC-style player, 0 KB kept on close).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,33 +97,43 @@ fun PrivateVaultScreen(
     var hasSyncedPassword by remember { mutableStateOf(PrivateVaultVerifier.hasPassword()) }
     var password by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
 
+    var winVaultEntries by remember { mutableStateOf<List<WindowsIndexEntry>>(emptyList()) }
+    var activeStreamItem by remember { mutableStateOf<TelegramStreamItem?>(null) }
     var activePlayerFile by remember { mutableStateOf<FileEntity?>(null) }
     var previewBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var previewTitle by remember { mutableStateOf("") }
-    var loadingId by remember { mutableStateOf<String?>(null) }
+    var loadingKey by remember { mutableStateOf<String?>(null) }
 
-    val vaultFiles by fileDao.observePrivateVaultFiles(activeStorageChatId.takeIf { it != 0L })
+    val roomVaultFiles by fileDao.observePrivateVaultFiles(activeStorageChatId.takeIf { it != 0L })
         .collectAsState(initial = emptyList())
 
-    // Always lock on entry AND immediately lock on exit!
+    // Always lock on entry AND immediately lock + wipe list on exit!
     DisposableEffect(Unit) {
         PrivateVaultVerifier.lock()
         onDispose {
             PrivateVaultVerifier.lock()
             unlocked = false
+            winVaultEntries = emptyList()
             previewBitmap = null
             activePlayerFile = null
+            activeStreamItem = null
         }
     }
 
-    suspend fun refreshPasswordHashFromCloud() {
+    suspend fun refreshFromCloud() {
         checkingSync = true
+        statusMsg = null
         if (activeStorageChatId != 0L) {
             runCatching {
                 val snap = telegramClient.readWindowsIndexSnapshot(activeStorageChatId)
-                if (snap?.privateVault != null) {
-                    PrivateVaultVerifier.activeMeta = snap.privateVault
+                if (snap != null) {
+                    if (snap.privateVault != null) {
+                        PrivateVaultVerifier.activeMeta = snap.privateVault
+                    }
+                    winVaultEntries = snap.vaultFiles
                 }
             }
         }
@@ -117,8 +142,62 @@ fun PrivateVaultScreen(
     }
 
     LaunchedEffect(activeStorageChatId) {
-        refreshPasswordHashFromCloud()
+        refreshFromCloud()
     }
+
+    // Merge Windows index vault entries + any Room-DB vault entries not yet listed
+    val mergedItems = remember(winVaultEntries, roomVaultFiles, searchQuery) {
+        val out = mutableListOf<VaultDisplayItem>()
+        val seenKeys = HashSet<String>()
+        val roomByMsgId = HashMap<Long, FileEntity>()
+        val roomByNameSize = HashMap<String, FileEntity>()
+        for (f in roomVaultFiles) {
+            f.messageId?.let {
+                roomByMsgId[it] = f
+                roomByMsgId[it shr 20] = f
+            }
+            roomByNameSize["${f.name.lowercase()}:${f.sizeBytes}"] = f
+        }
+        for (entry in winVaultEntries) {
+            val matched = entry.parts.firstNotNullOfOrNull { p ->
+                if (p.isExternalChat) null else roomByMsgId[p.msgId]
+            } ?: roomByNameSize["${entry.name.lowercase()}:${entry.size}"]
+            val rel = entry.path.removePrefix("/").removePrefix("Private Vault").removePrefix("/")
+                .ifBlank { entry.name }
+            out.add(
+                VaultDisplayItem(
+                    key = "win:${entry.path}",
+                    name = entry.name,
+                    relPath = rel,
+                    sizeBytes = entry.size,
+                    mimeType = entry.mime,
+                    localEntity = matched,
+                    winEntry = entry
+                )
+            )
+            matched?.let { seenKeys.add(it.id) }
+        }
+        for (f in roomVaultFiles) {
+            if (f.id in seenKeys) continue
+            out.add(
+                VaultDisplayItem(
+                    key = "room:${f.id}",
+                    name = f.name,
+                    relPath = f.name,
+                    sizeBytes = f.sizeBytes,
+                    mimeType = f.mimeType,
+                    localEntity = f,
+                    winEntry = null
+                )
+            )
+        }
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) out else out.filter {
+            it.name.lowercase().contains(q) || it.relPath.lowercase().contains(q)
+        }
+    }
+
+    val totalBytes = remember(mergedItems) { mergedItems.sumOf { it.sizeBytes } }
 
     fun formatBytes(bytes: Long): String {
         if (bytes < 1024L) return "$bytes B"
@@ -136,7 +215,7 @@ fun PrivateVaultScreen(
                     Column {
                         Text("Protected Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            text = if (unlocked) "${vaultFiles.size} file(s)" else "Locked · 0 files · 0 B",
+                            text = if (unlocked) "${mergedItems.size} file(s) · ${formatBytes(totalBytes)}" else "Locked · 0 files · 0 B",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -146,6 +225,7 @@ fun PrivateVaultScreen(
                     IconButton(onClick = {
                         PrivateVaultVerifier.lock()
                         unlocked = false
+                        winVaultEntries = emptyList()
                         onBack()
                     }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -153,15 +233,19 @@ fun PrivateVaultScreen(
                 },
                 actions = {
                     if (unlocked) {
+                        IconButton(onClick = { scope.launch { refreshFromCloud() } }) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Refresh vault")
+                        }
                         IconButton(onClick = {
                             PrivateVaultVerifier.lock()
                             unlocked = false
                             password = ""
+                            winVaultEntries = emptyList()
                         }) {
                             Icon(Icons.Filled.Lock, contentDescription = "Lock")
                         }
                     } else {
-                        IconButton(onClick = { scope.launch { refreshPasswordHashFromCloud() } }) {
+                        IconButton(onClick = { scope.launch { refreshFromCloud() } }) {
                             Icon(Icons.Filled.Refresh, contentDescription = "Sync password")
                         }
                     }
@@ -197,7 +281,7 @@ fun PrivateVaultScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(14.dp))
-                    OutlinedButton(onClick = { scope.launch { refreshPasswordHashFromCloud() } }) {
+                    OutlinedButton(onClick = { scope.launch { refreshFromCloud() } }) {
                         Icon(Icons.Filled.Refresh, contentDescription = null)
                         Text("  Sync from Cloud")
                     }
@@ -245,6 +329,7 @@ fun PrivateVaultScreen(
                                     unlocked = true
                                     password = ""
                                     errorMsg = null
+                                    if (winVaultEntries.isEmpty()) refreshFromCloud()
                                 } else {
                                     errorMsg = "Incorrect password."
                                 }
@@ -256,9 +341,30 @@ fun PrivateVaultScreen(
                     }
                 }
             } else {
-                if (vaultFiles.isEmpty()) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    placeholder = { Text("Search inside Protected Folder…") }
+                )
+                statusMsg?.let {
                     Text(
-                        text = "Protected Folder is empty.",
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                }
+                if (checkingSync && mergedItems.isEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                        horizontalArrangement = Arrangement.Center
+                    ) { CircularProgressIndicator() }
+                } else if (mergedItems.isEmpty()) {
+                    Text(
+                        text = "Protected Folder is empty. Tap refresh above if you just added files on Windows.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 24.dp)
@@ -268,13 +374,13 @@ fun PrivateVaultScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(vaultFiles, key = { it.id }) { file ->
-                            val isVideoOrAudio = file.mimeType.startsWith("video/") ||
-                                file.mimeType.startsWith("audio/") ||
-                                Regex("\\.(mp4|webm|mov|mkv|avi|m4v|ts|mp3|m4a|flac|wav|ogg|opus)$", RegexOption.IGNORE_CASE).containsMatchIn(file.name)
-                            val isImage = file.mimeType.startsWith("image/") ||
-                                Regex("\\.(jpe?g|png|gif|webp|bmp|avif)$", RegexOption.IGNORE_CASE).containsMatchIn(file.name)
-                            val isBusy = loadingId == file.id
+                        items(mergedItems, key = { it.key }) { item ->
+                            val isVideoOrAudio = item.mimeType.startsWith("video/") ||
+                                item.mimeType.startsWith("audio/") ||
+                                Regex("\\.(mp4|webm|mov|mkv|avi|m4v|ts|mp3|m4a|flac|wav|ogg|opus)$", RegexOption.IGNORE_CASE).containsMatchIn(item.name)
+                            val isImage = item.mimeType.startsWith("image/") ||
+                                Regex("\\.(jpe?g|png|gif|webp|bmp|avif)$", RegexOption.IGNORE_CASE).containsMatchIn(item.name)
+                            val isBusy = loadingKey == item.key
                             Card(modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     modifier = Modifier
@@ -285,29 +391,36 @@ fun PrivateVaultScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                         Text(
-                                            text = file.name,
+                                            text = item.name,
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        val partsNote = (item.winEntry?.parts?.size ?: 0).let { if (it > 1) " · $it parts" else "" }
                                         Text(
-                                            text = formatBytes(file.sizeBytes),
+                                            text = "${formatBytes(item.sizeBytes)}$partsNote · ${item.relPath}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    val rfId = file.remoteFileId
-                                    if (!rfId.isNullOrBlank() && (isVideoOrAudio || isImage)) {
+                                    if (isVideoOrAudio || isImage) {
                                         Button(
-                                            enabled = loadingId == null,
+                                            enabled = loadingKey == null,
                                             onClick = {
-                                                if (isVideoOrAudio) {
-                                                    activePlayerFile = file
-                                                } else {
-                                                    loadingId = file.id
-                                                    scope.launch {
-                                                        try {
+                                                statusMsg = null
+                                                val local = item.localEntity
+                                                val rfId = local?.remoteFileId
+                                                if (!rfId.isNullOrBlank() && isVideoOrAudio) {
+                                                    activePlayerFile = local
+                                                    return@Button
+                                                }
+                                                loadingKey = item.key
+                                                scope.launch {
+                                                    try {
+                                                        if (!rfId.isNullOrBlank() && isImage) {
                                                             val event = runCatching {
                                                                 telegramClient.downloadDocument(rfId)
                                                                     .firstOrNull { it is TelegramDownloadEvent.Completed }
@@ -315,20 +428,63 @@ fun PrivateVaultScreen(
                                                             val localPath = (event as? TelegramDownloadEvent.Completed)?.localPath
                                                             if (localPath != null) {
                                                                 val bmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(localPath) }
-                                                                // Wipe temp copy immediately after loading into RAM (0 KB left on disk!)
-                                                                if (!file.isAvailableOffline) {
+                                                                if (!local.isAvailableOffline) {
                                                                     withContext(Dispatchers.IO) {
                                                                         runCatching { telegramClient.deleteLocalCopy(rfId) }
                                                                     }
                                                                 }
                                                                 if (bmp != null) {
-                                                                    previewTitle = file.name
+                                                                    previewTitle = item.name
                                                                     previewBitmap = bmp
+                                                                } else {
+                                                                    statusMsg = "Could not decode \"${item.name}\"."
                                                                 }
+                                                            } else {
+                                                                statusMsg = "Could not load \"${item.name}\"."
                                                             }
-                                                        } finally {
-                                                            loadingId = null
+                                                            return@launch
                                                         }
+                                                        // Direct Windows index resolution (works for ALL synced/external/main vault items!)
+                                                        val part = item.winEntry?.parts?.firstOrNull()
+                                                        if (part == null) {
+                                                            statusMsg = "No Telegram part found for \"${item.name}\"."
+                                                            return@launch
+                                                        }
+                                                        statusMsg = "Opening \"${item.name}\"…"
+                                                        val resolved = telegramClient.resolveStreamItemByServerMessage(
+                                                            storageChatId = activeStorageChatId,
+                                                            part = part,
+                                                            fallbackName = item.name,
+                                                            fallbackMime = item.mimeType,
+                                                            fallbackSize = item.sizeBytes
+                                                        )
+                                                        if (resolved == null) {
+                                                            statusMsg = "Could not locate \"${item.name}\" on Telegram."
+                                                        } else if (isVideoOrAudio) {
+                                                            statusMsg = null
+                                                            activeStreamItem = resolved
+                                                        } else {
+                                                            val path = telegramClient.downloadStreamTempFile(resolved.tdFileId)
+                                                            if (path != null) {
+                                                                val bmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(path) }
+                                                                withContext(Dispatchers.IO) {
+                                                                    runCatching { telegramClient.deleteStreamTempFile(resolved.tdFileId) }
+                                                                }
+                                                                if (bmp != null) {
+                                                                    previewTitle = item.name
+                                                                    previewBitmap = bmp
+                                                                    statusMsg = null
+                                                                } else {
+                                                                    statusMsg = "Could not decode image."
+                                                                }
+                                                            } else {
+                                                                statusMsg = "Could not load \"${item.name}\"."
+                                                            }
+                                                        }
+                                                    } catch (e: Throwable) {
+                                                        statusMsg = "Failed: ${e.message}"
+                                                    } finally {
+                                                        loadingKey = null
                                                     }
                                                 }
                                             }
@@ -351,6 +507,19 @@ fun PrivateVaultScreen(
                 }
             }
         }
+    }
+
+    activeStreamItem?.let { item ->
+        InAppStreamPlayerDialog(
+            title = item.name,
+            subtitle = "Protected Folder · In-App Stream (0 KB kept)",
+            mimeType = item.mimeType,
+            telegramClient = telegramClient,
+            tdFileId = item.tdFileId,
+            sizeBytes = item.sizeBytes,
+            wipeOnClose = true,
+            onDismiss = { activeStreamItem = null }
+        )
     }
 
     activePlayerFile?.let { f ->

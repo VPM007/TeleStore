@@ -30,7 +30,9 @@ data class WindowsIndexPart(
     val msgId: Long,
     val size: Long,
     val plainSize: Long,
-    val isExternalChat: Boolean = false
+    val isExternalChat: Boolean = false,
+    val chatType: String? = null,
+    val chatId: String? = null
 )
 
 data class WindowsIndexEntry(
@@ -49,7 +51,8 @@ data class WindowsIndexSnapshot(
     val rev: Long,
     val folders: List<String>,
     val files: List<WindowsIndexEntry>,
-    val privateVault: PrivateVaultMeta? = null
+    val privateVault: PrivateVaultMeta? = null,
+    val vaultFiles: List<WindowsIndexEntry> = emptyList()
 )
 
 object WindowsIndexBridge {
@@ -73,6 +76,7 @@ object WindowsIndexBridge {
             val rev = root["rev"]?.jsonPrimitive?.longOrNull ?: 0L
             val folders = LinkedHashSet<String>()
             val files = mutableListOf<WindowsIndexEntry>()
+            val vaultFiles = mutableListOf<WindowsIndexEntry>()
 
             // Parse synced Private Vault salted PBKDF2-SHA256 hash if configured on Windows
             val metaObj = root["meta"] as? JsonObject
@@ -88,8 +92,10 @@ object WindowsIndexBridge {
             fun processNode(pathKey: String, obj: JsonObject) {
                 if (pathKey.isBlank() || pathKey == "/") return
                 val trashed = obj["trashed"]?.jsonPrimitive?.booleanOrNull == true
-                if (trashed) return
+                val trashedAt = obj["trashedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+                if (trashed || trashedAt > 0L) return
                 val normPath = if (pathKey.startsWith('/')) pathKey else "/$pathKey"
+                val inVault = isPrivateVaultPath(normPath)
                 val type = obj["type"]?.jsonPrimitive?.contentOrNull?.lowercase()
                 if (type == "dir" || type == "folder") {
                     if (!normPath.startsWith("/Telegram/", ignoreCase = true) && !normPath.equals("/Telegram", ignoreCase = true)) {
@@ -103,19 +109,46 @@ object WindowsIndexBridge {
                     val msgId = p["msgId"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
                     val pSize = p["size"]?.jsonPrimitive?.longOrNull ?: 0L
                     val pPlain = p["plainSize"]?.jsonPrimitive?.longOrNull ?: pSize
-                    val chatEl = p["chat"]
-                    val isExt = chatEl != null && chatEl !is JsonNull
-                    WindowsIndexPart(msgId = msgId, size = pSize, plainSize = pPlain, isExternalChat = isExt)
+                    val chatObj = p["chat"] as? JsonObject
+                    val isExt = chatObj != null
+                    val chatType = chatObj?.get("type")?.jsonPrimitive?.contentOrNull
+                    val chatId = chatObj?.get("id")?.jsonPrimitive?.contentOrNull
+                    WindowsIndexPart(
+                        msgId = msgId,
+                        size = pSize,
+                        plainSize = pPlain,
+                        isExternalChat = isExt,
+                        chatType = chatType,
+                        chatId = chatId
+                    )
                 }
-                if (parts.isNotEmpty() && parts.all { it.isExternalChat }) return
 
                 val cleanName = normPath.substringAfterLast('/').ifEmpty { normPath }
                 val parentPath = normPath.substringBeforeLast('/', "").ifEmpty { "/" }
-                if (parentPath != "/") folders.add(parentPath)
                 val size = obj["size"]?.jsonPrimitive?.longOrNull ?: 0L
                 val plainSize = obj["plainSize"]?.jsonPrimitive?.longOrNull ?: size
                 val mime = obj["mime"]?.jsonPrimitive?.contentOrNull ?: "application/octet-stream"
                 val mtime = obj["mtime"]?.jsonPrimitive?.longOrNull ?: 0L
+
+                // Always keep ALL Private Vault files (main channel AND synced external chats!)
+                if (inVault) {
+                    vaultFiles.add(
+                        WindowsIndexEntry(
+                            path = normPath,
+                            name = cleanName,
+                            parent = parentPath,
+                            size = size,
+                            plainSize = plainSize,
+                            mime = mime,
+                            mtime = mtime,
+                            parts = parts,
+                            isExternal = parts.isNotEmpty() && parts.all { it.isExternalChat }
+                        )
+                    )
+                }
+
+                if (parts.isNotEmpty() && parts.all { it.isExternalChat }) return
+                if (parentPath != "/") folders.add(parentPath)
                 files.add(
                     WindowsIndexEntry(
                         path = normPath,
@@ -152,7 +185,8 @@ object WindowsIndexBridge {
                 rev = rev,
                 folders = folders.sorted(),
                 files = files.sortedBy { it.path },
-                privateVault = privateVault
+                privateVault = privateVault,
+                vaultFiles = vaultFiles.sortedByDescending { it.mtime }
             )
         }.getOrNull()
     }

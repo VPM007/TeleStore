@@ -982,6 +982,82 @@ class TdLibTelegramClient(
         runCatching { send(TdApi.DeleteFile(tdFileId)) }
     }
 
+    override suspend fun resolveStreamItemByServerMessage(
+        storageChatId: Long,
+        part: WindowsIndexPart,
+        fallbackName: String,
+        fallbackMime: String,
+        fallbackSize: Long
+    ): TelegramStreamItem? {
+        awaitAuthorized()
+        val targetChatId: Long = when {
+            !part.isExternalChat || part.chatType.isNullOrBlank() -> storageChatId
+            part.chatType == "self" -> runCatching { send(TdApi.GetMe()).id }.getOrDefault(0L)
+            part.chatType == "channel" -> part.chatId?.toLongOrNull()?.let { "-100$it".toLongOrNull() } ?: 0L
+            part.chatType == "chat" -> part.chatId?.toLongOrNull()?.let { -it } ?: 0L
+            part.chatType == "user" -> part.chatId?.toLongOrNull() ?: 0L
+            else -> storageChatId
+        }
+        if (targetChatId == 0L) return null
+        // Windows GramJS stores Telegram server msgId; TDLib encodes msgId = serverMsgId << 20
+        val tdMsgId = if (part.msgId in 1L..999_999_999L) part.msgId shl 20 else part.msgId
+        val msg = runCatching { send(TdApi.GetMessage(targetChatId, tdMsgId)) }.getOrNull() ?: return null
+        return when (val c = msg.content) {
+            is TdApi.MessagePhoto -> {
+                val best = c.photo.sizes.maxByOrNull { it.width * it.height } ?: return null
+                TelegramStreamItem(
+                    messageId = msg.id,
+                    tdFileId = best.photo.id,
+                    name = fallbackName.ifBlank { "photo_${part.msgId}.jpg" },
+                    sizeBytes = best.photo.size.toLong().takeIf { it > 0 } ?: fallbackSize,
+                    mimeType = "image/jpeg",
+                    kind = "photo"
+                )
+            }
+            is TdApi.MessageVideo -> {
+                val v = c.video
+                TelegramStreamItem(
+                    messageId = msg.id,
+                    tdFileId = v.video.id,
+                    name = fallbackName.ifBlank { v.fileName.ifBlank { "video_${part.msgId}.mp4" } },
+                    sizeBytes = v.video.size.toLong().takeIf { it > 0 } ?: fallbackSize,
+                    mimeType = v.mimeType.ifBlank { fallbackMime.ifBlank { "video/mp4" } },
+                    kind = "video"
+                )
+            }
+            is TdApi.MessageAudio -> {
+                val a = c.audio
+                TelegramStreamItem(
+                    messageId = msg.id,
+                    tdFileId = a.audio.id,
+                    name = fallbackName.ifBlank { a.fileName.ifBlank { "audio_${part.msgId}.mp3" } },
+                    sizeBytes = a.audio.size.toLong().takeIf { it > 0 } ?: fallbackSize,
+                    mimeType = a.mimeType.ifBlank { fallbackMime.ifBlank { "audio/mpeg" } },
+                    kind = "audio"
+                )
+            }
+            is TdApi.MessageDocument -> {
+                val d = c.document
+                val mime = d.mimeType.ifBlank { fallbackMime.ifBlank { "application/octet-stream" } }
+                val kind = when {
+                    mime.startsWith("video/") || Regex("\\.(mp4|webm|mov|mkv|avi|m4v|ts)$", RegexOption.IGNORE_CASE).containsMatchIn(fallbackName) -> "video"
+                    mime.startsWith("image/") || Regex("\\.(jpe?g|png|gif|webp|bmp|avif)$", RegexOption.IGNORE_CASE).containsMatchIn(fallbackName) -> "photo"
+                    mime.startsWith("audio/") || Regex("\\.(mp3|m4a|flac|wav|ogg|opus)$", RegexOption.IGNORE_CASE).containsMatchIn(fallbackName) -> "audio"
+                    else -> "document"
+                }
+                TelegramStreamItem(
+                    messageId = msg.id,
+                    tdFileId = d.document.id,
+                    name = fallbackName.ifBlank { d.fileName.ifBlank { "file_${part.msgId}" } },
+                    sizeBytes = d.document.size.toLong().takeIf { it > 0 } ?: fallbackSize,
+                    mimeType = mime,
+                    kind = kind
+                )
+            }
+            else -> null
+        }
+    }
+
     private suspend fun listStorageChannelsInternal() = Unit
 
     private fun isDriveTitle(title: String): Boolean =
