@@ -857,13 +857,16 @@ class TdLibTelegramClient(
             send(TdApi.DownloadFile(file.id, 32, 0, 0, true))
         }.getOrNull() ?: return null
         var tries = 0
-        while (downloaded.local?.isDownloadingCompleted != true && tries++ < 20) {
+        while (downloaded.local?.isDownloadingCompleted != true && tries++ < 60) {
             delay(500.milliseconds)
             downloaded = runCatching { send(TdApi.GetFile(file.id)) }.getOrNull() ?: break
         }
         val localPath = downloaded.local?.path?.takeIf { it.isNotEmpty() } ?: return null
-        val raw = runCatching { java.io.File(localPath).readText(Charsets.UTF_8) }.getOrNull() ?: return null
-        return WindowsIndexBridge.parse(raw)
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val raw = runCatching { java.io.File(localPath).readText(Charsets.UTF_8) }.getOrNull()
+                ?: return@withContext null
+            WindowsIndexBridge.parse(raw)
+        }
     }
 
     override suspend fun listChatMediaForStream(sourceChatId: Long, limit: Int): List<TelegramStreamItem> {
@@ -1001,7 +1004,12 @@ class TdLibTelegramClient(
         if (targetChatId == 0L) return null
         // Windows GramJS stores Telegram server msgId; TDLib encodes msgId = serverMsgId << 20
         val tdMsgId = if (part.msgId in 1L..999_999_999L) part.msgId shl 20 else part.msgId
-        val msg = runCatching { send(TdApi.GetMessage(targetChatId, tdMsgId)) }.getOrNull() ?: return null
+        val msg = runCatching { send(TdApi.GetMessage(targetChatId, tdMsgId)) }.getOrNull()
+            ?: runCatching {
+                send(TdApi.GetChat(targetChatId))
+                send(TdApi.GetMessage(targetChatId, tdMsgId))
+            }.getOrNull()
+            ?: return null
         return when (val c = msg.content) {
             is TdApi.MessagePhoto -> {
                 val best = c.photo.sizes.maxByOrNull { it.width * it.height } ?: return null

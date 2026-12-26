@@ -127,14 +127,16 @@ fun PrivateVaultScreen(
         checkingSync = true
         statusMsg = null
         if (activeStorageChatId != 0L) {
-            runCatching {
-                val snap = telegramClient.readWindowsIndexSnapshot(activeStorageChatId)
-                if (snap != null) {
-                    if (snap.privateVault != null) {
-                        PrivateVaultVerifier.activeMeta = snap.privateVault
-                    }
-                    winVaultEntries = snap.vaultFiles
+            val snap = runCatching {
+                telegramClient.readWindowsIndexSnapshot(activeStorageChatId)
+            }.getOrNull()
+            if (snap != null) {
+                if (snap.privateVault != null) {
+                    PrivateVaultVerifier.activeMeta = snap.privateVault
                 }
+                winVaultEntries = snap.vaultFiles
+            } else {
+                statusMsg = "Could not download Windows index — check internet and tap Refresh."
             }
         }
         hasSyncedPassword = PrivateVaultVerifier.hasPassword()
