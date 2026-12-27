@@ -262,9 +262,10 @@ class WebDavServer {
 
     const transfer = this.state.trackTransfer('download', baseOf(node.path), end - start + 1);
     let aborted = false;
-    const isAborted = () => aborted || res.destroyed || res.writableEnded;
-    const onAbort = () => { aborted = true; };
-    req.on('close', onAbort);
+    const isAborted = () => aborted || res.destroyed;
+    const onAbort = () => {
+      if (!res.writableEnded) aborted = true;
+    };
     res.on('close', onAbort);
     res.on('error', onAbort);
     try {
@@ -287,7 +288,6 @@ class WebDavServer {
         if (!res.destroyed) res.destroy(e);
       }
     } finally {
-      req.off('close', onAbort);
       res.off('close', onAbort);
       res.off('error', onAbort);
       this.state.finishTransfer(transfer);
@@ -377,6 +377,15 @@ class WebDavServer {
     let bytesInPart = 0;
     let bytesBefore = 0;
     let aborted = false;
+    const triggerCancel = () => {
+      aborted = true;
+      if (currentStream) {
+        try { currentStream.cancel(); } catch {}
+      }
+      try { req.destroy(); } catch {}
+      try { res.destroy(); } catch {}
+    };
+    this.state.registerAbort(transfer.id, triggerCancel);
 
     req.on('aborted', () => { aborted = true; });
 
@@ -457,6 +466,14 @@ class WebDavServer {
     } catch (e) {
       if (currentStream) currentStream.cancel();
       if (parts.length) this.state.tg.deleteMessages(parts.map((x) => x.msgId), folderRef).catch(() => {});
+      if (aborted) {
+        this.log(`[Drive] Upload cancelled: ${p}`);
+        if (!res.headersSent) {
+          res.writeHead(499);
+          res.end('Upload cancelled');
+        }
+        return;
+      }
       throw e;
     } finally {
       this.state.finishTransfer(transfer);

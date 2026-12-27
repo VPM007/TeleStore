@@ -721,7 +721,10 @@ class ApiServer {
     if (p === '/api/transfer/cancel' && req.method === 'POST') {
       const body = await this._readJson(req);
       const ok = this.state.cancelTransfer(body.id);
-      return this._sendJson(res, 200, { ok });
+      if (!ok) {
+        return this._sendJson(res, 404, { ok: false, error: 'Transfer already finished or cannot be cancelled.' });
+      }
+      return this._sendJson(res, 200, { ok: true });
     }
 
     // Temporary LAN Share / TV Cast link (solves Chromecast / Smart TV playback!)

@@ -370,6 +370,8 @@
     });
   }
 
+  const PHOTO_STUB_SVG = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="opacity:.75"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>';
+
   async function loadHomePhotos({ loadThumbs = false } = {}) {
     const strip = $('homePhotosStrip');
     if (!strip || !state.app || state.app.status !== 'connected') return;
@@ -388,7 +390,7 @@
         <div class="photo-tile${loadThumbs ? '' : ' photo-tile-stub'}" data-photo="${esc(it.path)}" title="${esc(it.name)} (${fmtBytes(it.size || 0)})">
           ${loadThumbs
             ? `<img decoding="async" data-thumb-src="/api/file?path=${encodeURIComponent(it.path)}&thumb=1&onlyEmbedded=1" alt="${esc(it.name)}" />`
-            : `<span class="photo-stub-icon">🖼</span><span class="photo-stub-name">${esc(it.name)}</span><span class="photo-stub-size">${fmtBytes(it.size || 0)}</span>`}
+            : `<span class="photo-stub-icon">${PHOTO_STUB_SVG}</span><span class="photo-stub-name">${esc(it.name)}</span><span class="photo-stub-size">${fmtBytes(it.size || 0)}</span>`}
         </div>`).join('');
       strip.querySelectorAll('.photo-tile').forEach((tile) => {
         tile.addEventListener('click', () => openPreview(tile.dataset.photo));
@@ -398,7 +400,7 @@
           if (img && match) {
             img.addEventListener('error', () => {
               tile.classList.add('photo-tile-stub');
-              tile.innerHTML = `<span class="photo-stub-icon">🖼</span><span class="photo-stub-name">${esc(match.name)}</span><span class="photo-stub-size">${fmtBytes(match.size || 0)}</span>`;
+              tile.innerHTML = `<span class="photo-stub-icon">${PHOTO_STUB_SVG}</span><span class="photo-stub-name">${esc(match.name)}</span><span class="photo-stub-size">${fmtBytes(match.size || 0)}</span>`;
             }, { once: true });
           }
         }
